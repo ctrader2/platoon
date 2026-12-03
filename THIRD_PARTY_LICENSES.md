@@ -415,7 +415,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- mio 1.2.4 (https://github.com/tokio-rs/mio)
+- mio 1.2.5 (https://github.com/tokio-rs/mio)
 
 ````text
 Copyright (c) 2014 Carl Lerche and other MIO contributors
@@ -444,7 +444,7 @@ THE SOFTWARE.
 
 Used by:
 
-- errno 0.3.14 (https://github.com/lambda-fairy/rust-errno)
+- errno 0.3.15 (https://github.com/lambda-fairy/rust-errno)
 
 ````text
 Copyright (c) 2014 Chris Wong
@@ -719,7 +719,7 @@ DEALINGS IN THE SOFTWARE.
 Used by:
 
 - hashbrown 0.15.5 (https://github.com/rust-lang/hashbrown)
-- hashbrown 0.17.1 (https://github.com/rust-lang/hashbrown)
+- hashbrown 0.17.2 (https://github.com/rust-lang/hashbrown)
 
 ````text
 Copyright (c) 2016 Amanieu d'Antras
@@ -1004,7 +1004,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- smallvec 1.16.5 (https://github.com/servo/rust-smallvec)
+- smallvec 1.16.6 (https://github.com/smallvec/smallvec)
 
 ````text
 Copyright (c) 2018 The Servo Project Developers
@@ -1173,7 +1173,7 @@ SOFTWARE.
 
 Used by:
 
-- litrs 1.0.1 (https://github.com/LukasKalbertodt/litrs)
+- litrs 1.1.0 (https://github.com/LukasKalbertodt/litrs)
 
 ````text
 Copyright (c) 2020 Project Developers
@@ -1361,9 +1361,9 @@ SOFTWARE.
 Used by:
 
 - serde_spanned 1.1.3 (https://github.com/toml-rs/toml)
-- toml 1.2.1+spec-1.1.0 (https://github.com/toml-rs/toml)
+- toml 1.2.3+spec-1.1.0 (https://github.com/toml-rs/toml)
 - toml_datetime 1.1.3+spec-1.1.0 (https://github.com/toml-rs/toml)
-- toml_parser 1.1.5+spec-1.1.0 (https://github.com/toml-rs/toml)
+- toml_parser 1.1.7+spec-1.1.0 (https://github.com/toml-rs/toml)
 
 ````text
 Copyright (c) Individual contributors
@@ -1486,7 +1486,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- arrayvec 0.7.8 (https://github.com/bluss/arrayvec)
+- arrayvec 0.7.9 (https://github.com/bluss/arrayvec)
 
 ````text
 Copyright (c) Ulrik Sverdrup "bluss" 2015-2023
@@ -1974,7 +1974,7 @@ SOFTWARE.
 
 Used by:
 
-- platoon-tui 1.5.2 (https://github.com/ctrader2/platoon)
+- platoon-tui 1.6.0 (https://github.com/ctrader2/platoon)
 
 ````text
 MIT License
@@ -2098,7 +2098,7 @@ SOFTWARE.
 
 Used by:
 
-- anyhow 1.0.104 (https://github.com/dtolnay/anyhow)
+- anyhow 1.0.105 (https://github.com/dtolnay/anyhow)
 - indoc 2.0.8 (https://github.com/dtolnay/indoc)
 - itoa 1.0.19 (https://github.com/dtolnay/itoa)
 - linux-raw-sys 0.12.1 (https://github.com/sunfishcode/linux-raw-sys)
@@ -2109,7 +2109,7 @@ Used by:
 - serde_core 1.0.229 (https://github.com/serde-rs/serde)
 - serde_json 1.0.154 (https://github.com/serde-rs/json)
 - syn 2.0.119 (https://github.com/dtolnay/syn)
-- syn 3.0.9 (https://github.com/dtolnay/syn)
+- syn 3.0.10 (https://github.com/dtolnay/syn)
 - thiserror-impl 1.0.69 (https://github.com/dtolnay/thiserror)
 - thiserror-impl 2.0.21 (https://github.com/dtolnay/thiserror)
 - thiserror 1.0.69 (https://github.com/dtolnay/thiserror)
@@ -2148,7 +2148,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- allocator-api2 0.2.21 (https://github.com/zakarumych/allocator-api2)
+- allocator-api2 0.2.22 (https://github.com/zakarumych/allocator-api2)
 
 ````text
 Permission is hereby granted, free of charge, to any
