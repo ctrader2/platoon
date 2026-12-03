@@ -178,7 +178,7 @@ newer it says so once, in a line above the key hints:
 
 ```
 Claude Code 2.2.0 is newer than this platoon was checked with (2.1.334). If something looks wrong, update platoon.
-Codex 0.172.0 is newer than this platoon was checked with (0.171.0). If something looks wrong, update platoon.
+Codex 0.174.0 is newer than this platoon was checked with (0.173.0). If something looks wrong, update platoon.
 ```
 
 When both are newer, it is one line that names both. `platoon setup` prints the same each time it runs.
