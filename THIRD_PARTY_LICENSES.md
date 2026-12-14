@@ -230,7 +230,7 @@ limitations under the License.
 Used by:
 
 - ryu 1.0.23 (https://github.com/dtolnay/ryu)
-- serial2 0.2.39 (https://github.com/de-vri-es/serial2-rs)
+- serial2 0.2.40 (https://github.com/de-vri-es/serial2-rs)
 
 ````text
 Apache License
@@ -415,7 +415,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- mio 1.2.5 (https://github.com/tokio-rs/mio)
+- mio 1.2.6 (https://github.com/tokio-rs/mio)
 
 ````text
 Copyright (c) 2014 Carl Lerche and other MIO contributors
@@ -647,7 +647,7 @@ THE SOFTWARE.
 Used by:
 
 - heck 0.5.0 (https://github.com/withoutboats/heck)
-- unicode-segmentation 1.13.3 (https://github.com/unicode-rs/unicode-segmentation)
+- unicode-segmentation 1.14.0 (https://github.com/unicode-rs/unicode-segmentation)
 - unicode-width 0.2.3 (https://github.com/unicode-rs/unicode-width)
 
 ````text
@@ -862,7 +862,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- indexmap 2.14.2 (https://github.com/indexmap-rs/indexmap)
+- indexmap 2.15.0 (https://github.com/indexmap-rs/indexmap)
 
 ````text
 Copyright (c) 2016--2017
@@ -968,7 +968,7 @@ DEALINGS IN THE SOFTWARE.
 Used by:
 
 - signal-hook-mio 0.2.5 (https://github.com/vorner/signal-hook)
-- signal-hook-registry 1.4.8 (https://github.com/vorner/signal-hook)
+- signal-hook-registry 1.4.9 (https://github.com/vorner/signal-hook)
 - signal-hook 0.3.18 (https://github.com/vorner/signal-hook)
 
 ````text
@@ -2106,8 +2106,8 @@ Used by:
 - quote 1.0.47 (https://github.com/dtolnay/quote)
 - rustix 1.1.6 (https://github.com/bytecodealliance/rustix)
 - rustversion 1.0.23 (https://github.com/dtolnay/rustversion)
-- serde_core 1.0.229 (https://github.com/serde-rs/serde)
-- serde_json 1.0.154 (https://github.com/serde-rs/json)
+- serde_core 1.0.230 (https://github.com/serde-rs/serde)
+- serde_json 1.0.157 (https://github.com/serde-rs/json)
 - syn 2.0.119 (https://github.com/dtolnay/syn)
 - syn 3.0.10 (https://github.com/dtolnay/syn)
 - thiserror-impl 1.0.69 (https://github.com/dtolnay/thiserror)
@@ -2240,7 +2240,7 @@ THE SOFTWARE.
 
 Used by:
 
-- memchr 2.8.3 (https://github.com/BurntSushi/memchr)
+- memchr 2.8.4 (https://github.com/BurntSushi/memchr)
 
 ````text
 The MIT License (MIT)
@@ -2527,7 +2527,7 @@ SOFTWARE.
 
 Used by:
 
-- os_pipe 1.2.3 (https://github.com/oconnor663/os_pipe.rs)
+- os_pipe 1.2.4 (https://github.com/oconnor663/os_pipe.rs)
 
 ````text
 The MIT License (MIT)
