@@ -130,3 +130,68 @@ fn archive_from_the_list_then_open_from_the_archive_restores_and_resumes() {
     t.wait_exit();
     w.cleanup();
 }
+
+/// Milliseconds since the epoch, now.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
+}
+
+impl World {
+    /// A conversation in `self.work` on Opus 5.5 (a 1M model): its replies, each at (ms, tokens in the context).
+    fn talk(&self, id: &str, replies: &[(u64, u64)]) {
+        let dir = self.claude.join("projects").join("-work");
+        fs::create_dir_all(&dir).unwrap();
+        let cwd = self.work.to_string_lossy();
+        let mut lines = Vec::new();
+        for (ms, tokens) in replies {
+            lines.push(serde_json::json!({"type":"user","cwd":cwd,"timestamp":iso(ms - 5_000),"message":{"role":"user","content":"measure the room"}}));
+            lines.push(serde_json::json!({"type":"assistant","cwd":cwd,"timestamp":iso(*ms),"message":{"model":"claude-opus-5-5",
+                "usage":{"input_tokens":1_000,"cache_creation_input_tokens":0,"cache_read_input_tokens":tokens - 1_000,"output_tokens":20}}}));
+        }
+        let text: String = lines.iter().map(|l| l.to_string() + "\n").collect();
+        fs::write(dir.join(format!("{id}.jsonl")), text).unwrap();
+    }
+
+    /// `platoon statusline` as Claude Code runs it, with `input` on stdin.
+    fn status_line(&self, input: &serde_json::Value) {
+        use std::io::Write;
+        let mut child = std::process::Command::new(BIN)
+            .arg("statusline")
+            .envs(NO_REAL_CODEX)
+            .env(NO_REAL_CLAUDE.0, NO_REAL_CLAUDE.1)
+            .env("CLAUDE_CONFIG_DIR", &self.claude)
+            .env("PLATOON_CACHE_DIR", &self.cache)
+            .env("PLATOON_CONFIG_DIR", &self.config)
+            .env("PLATOON_NO_UPDATE_CHECK", "1")
+            .env_remove("PLATOON_TASK")
+            .env_remove("PLATOON_PROJECT")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    }
+}
+
+#[test]
+fn the_context_figure_is_of_the_room_claude_code_reported_from_either_source() {
+    let w = World::new("list-context-room");
+    let first = now_ms() - 10 * 60_000;
+    w.talk("cafe-0001", &[(first, 300_000)]);
+    // Claude Code 2.1.353 reports after that reply: 300,000 tokens are 75% of its 400K auto-compact window.
+    w.status_line(&serde_json::json!({"session_id": "cafe-0001", "version": "2.1.353", "model": {"id": "claude-opus-5-5"},
+        "context_window": {"used_percentage": 75, "remaining_percentage": 25, "total_input_tokens": 300_000,
+            "context_window_size": 1_000_000}}));
+    let mut t = Term::spawn(&[], &w.env(), &w.work, 30, 110);
+    t.wait_for_all(&["measure the room", "75%"]);
+    // The conversation goes on before Claude Code reports again: 340,000 of the same 400K room is 85% (of the whole
+    // 1M window it would read 34%).
+    w.talk("cafe-0001", &[(first, 300_000), (now_ms() + 2_000, 340_000)]);
+    t.wait_for("85%");
+    assert!(!t.stable().contains("34%"), "{}", t.text());
+    t.send(b"q");
+    t.wait_exit();
+}

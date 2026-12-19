@@ -354,6 +354,7 @@ mod tests {
             context_pct: 0,
             context_exact: false,
             context_est: 0,
+            context_tokens: 0,
             description: String::new(),
             last_active: last_active_secs * 1000,
             archived: false,

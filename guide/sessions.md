@@ -36,16 +36,26 @@ Each conversation takes two lines, its name line and its prompt line; the select
 says `/land the parser fix` on its prompt line. Conversations that only ever held Claude Code's own commands (`/model`,
 `/clear`, `/add-dir` and the like) are hidden.
 
-**CONTEXT** says how full a conversation's context is, as a share of its model's window: `62%`, in the warning color
-above 80% (time to start fresh or let Claude Code compact). The figure is Claude Code's own when its status line has
-reported one, else platoon's: the last reply's input (what it read from the cache, what it wrote to it, and the rest)
-over the window. The window is 1,000,000 tokens for the models Claude Code gives 1M (Opus 4.7 and newer, Sonnet 5 and
+**CONTEXT** says how close a conversation is to running out of room: `62%`, in the warning color above 80% (time to
+start fresh or let Claude Code compact it). For a Claude Code conversation it is a share of the room the conversation
+has before Claude Code compacts it, the same room Claude Code's own `/context` measures against. That room is not the
+model's whole window: on most 1M models Claude Code compacts near 400,000 tokens unless you chose otherwise with
+`/autocompact`, and where exactly can depend on your settings and on Anthropic's servers. Only Claude Code knows it, so
+platoon learns it from Claude Code's status line (installed by `platoon setup`): from Claude Code 2.1.336 on, each
+report gives the figure and, with it, the room. Between reports platoon measures the conversation's newest reply
+against that same room, so the figure goes on moving and means the same thing. A conversation the status line has
+never reported for (or Claude Code before 2.1.336, whose status line counted against the whole window) is measured
+against the model's whole window instead, so there it can stay low until Claude Code compacts: platoon never guesses
+where that is.
+
+Platoon's own figure is the last reply's input (what it read from the cache, what it wrote to it, and the rest) over
+the room. The whole window is 1,000,000 tokens for the models Claude Code gives 1M (Opus 4.7 and newer, Sonnet 5 and
 5.5, Haiku 5.5, Fable, Mythos), for a model Claude Code doesn't know (as Claude Code itself assumes since 2.1.323), when
 the model's name says so (`[1m]`) or when the conversation has already gone past 200,000. It is 200,000 for the older
 models Claude Code knows with that window (Opus 4.6 and older, Sonnet 4.6 and older, Haiku 4.5, Claude 3), and for
 every model when `CLAUDE_CODE_DISABLE_1M_CONTEXT` is set (in platoon's environment or in the `env` of Claude Code's
-`settings.json`). It is left blank for a conversation with no reply yet. A project's screen shows it too. A Codex conversation's window
-is the one Codex itself wrote down for it, so its figure is never a guess about the window.
+`settings.json`). The figure is left blank for a conversation with no reply yet. A project's screen shows it too. A Codex
+conversation's figure is a share of the window Codex itself wrote down for it, so it is never a guess about the window.
 
 Status is `working`, `done` (the session finished and you haven't looked yet), `idle` (running, waiting for you: `●`),
 `Background`, or `moved away` (see [Background sessions](#background-sessions)). A conversation nothing runs right now

@@ -69,16 +69,21 @@ pub fn record(input: &str, dir: &Path, ts: u64) -> String {
     let Ok(v) = serde_json::from_str::<Value>(input) else { return String::new() };
     let five = window(&v["rate_limits"]["five_hour"]);
     let seven = window(&v["rate_limits"]["seven_day"]);
+    let ctx = crate::agents::claude::status_context(&v);
 
     // The id becomes a file name, so accept only what a UUID can contain.
     if let Some(id) = v["session_id"].as_str().filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) {
+        let status = dir.join("status");
+        // A report that can't say the conversation's room (no figure right after `/compact`, too small a one) keeps the
+        // one learned before: the room is the conversation's, not the report's.
+        let room = ctx.and_then(|c| c.room).or_else(|| read_saved(&status.join(format!("{id}.json"))).and_then(|s| s.context?.room));
         let entry = json!({
             "ts": ts,
-            "context_pct": v["context_window"]["used_percentage"].as_f64().map(|p| p.round().clamp(0.0, 100.0)),
+            "context_pct": ctx.map(|c| c.pct.round().clamp(0.0, 100.0)),
+            "context_room": room,
             "five_hour": window_json(&five),
             "seven_day": window_json(&seven),
         });
-        let status = dir.join("status");
         if fs::create_dir_all(&status).is_ok() {
             // Write then rename so the TUI never reads a half-written file.
             let tmp = status.join(format!(".{id}.tmp"));
@@ -144,8 +149,44 @@ impl PlanUsage {
 
 pub struct Snapshot {
     pub plan: Option<PlanUsage>,
-    /// Exact context-window percentage per session id, as Claude Code itself reports it.
-    pub context: HashMap<String, u8>,
+    /// Each session's last context report from Claude Code, by session id.
+    pub context: HashMap<String, ContextReport>,
+}
+
+/// A conversation's context as Claude Code's status line last reported it (`claude::status_context`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContextReport {
+    /// When it was reported, seconds since the epoch.
+    pub ts: u64,
+    /// Claude Code's own percentage: the share of the room before it compacts the conversation (of the whole window
+    /// before Claude Code 2.1.336). None when this report had none (right after `/compact`).
+    pub pct: Option<u8>,
+    /// The room in tokens the conversation's figure is a share of, as Claude Code last said it (`claude::StatusContext`).
+    /// None when it never has (reports by an older platoon, by a Claude Code that doesn't name its version).
+    pub room: Option<u64>,
+}
+
+/// The CONTEXT figure of a Claude Code conversation and whether it is Claude Code's own: how full its context is, as a
+/// share of the room before Claude Code compacts it where Claude Code has said where that is, else of the model's
+/// whole window. `report`: its last status line report; `tokens`, `written_ms`: the tokens in use at its transcript's
+/// last reply and when the transcript was last written; `est`: platoon's estimate against the whole window.
+///
+/// Claude Code's figure stands until the transcript is written after it. Then it is older than the conversation, and
+/// the tokens now are measured against the room Claude Code last reported, so the figure means the same thing from
+/// either source and moves on between reports (and through a report with no figure). With no report, or one that
+/// doesn't say its room, Claude Code's figure as it was, else platoon's estimate (whole window).
+pub fn context_figure(report: Option<&ContextReport>, tokens: u64, written_ms: u64, est: u8) -> (u8, bool) {
+    let Some(r) = report else { return (est, false) };
+    match (r.room.filter(|room| *room > 0), r.pct) {
+        (Some(room), pct) if tokens > 0 && (pct.is_none() || written_ms / 1000 > r.ts) => (share(tokens, room), false),
+        (_, Some(pct)) => (pct, true),
+        (_, None) => (est, false),
+    }
+}
+
+/// `tokens` as a whole percentage of `room`, at most 100.
+pub fn share(tokens: u64, room: u64) -> u8 {
+    ((tokens as f64 * 100.0 / room.max(1) as f64).round() as u64).min(100) as u8
 }
 
 /// Reports of one window whose `resets_at` are at most this far apart are the same window (they can differ a little,
@@ -201,8 +242,8 @@ pub fn load(dir: &Path, now: u64) -> Snapshot {
             let _ = fs::remove_file(&path);
             continue;
         }
-        if let Some(p) = saved.context {
-            context.insert(saved.id.clone(), p);
+        if let Some(c) = saved.context {
+            context.insert(saved.id.clone(), c);
         }
         reports.push(saved);
     }
@@ -262,7 +303,7 @@ pub struct Saved {
     pub ts: u64,
     pub five: Option<(u8, u64)>,
     pub seven: Option<(u8, u64)>,
-    pub context: Option<u8>,
+    pub context: Option<ContextReport>,
 }
 
 /// A status file, read; None for anything that isn't one.
@@ -273,13 +314,11 @@ fn read_saved(path: &Path) -> Option<Saved> {
         let w = &v[key];
         w["pct"].as_u64().zip(w["resets_at"].as_u64()).map(|(p, r)| (p.min(100) as u8, r))
     };
-    Some(Saved {
-        id: path.file_stem()?.to_str()?.to_string(),
-        ts: v["ts"].as_u64().unwrap_or(0),
-        five: figure("five_hour"),
-        seven: figure("seven_day"),
-        context: v["context_pct"].as_f64().map(|p| p.round().clamp(0.0, 100.0) as u8),
-    })
+    let ts = v["ts"].as_u64().unwrap_or(0);
+    let pct = v["context_pct"].as_f64().map(|p| p.round().clamp(0.0, 100.0) as u8);
+    let room = v["context_room"].as_u64();
+    let context = (pct.is_some() || room.is_some()).then_some(ContextReport { ts, pct, room });
+    Some(Saved { id: path.file_stem()?.to_str()?.to_string(), ts, five: figure("five_hour"), seven: figure("seven_day"), context })
 }
 
 /// Every report saved in `dir` that `load` would read, newest first. Only read: nothing is deleted.
@@ -324,8 +363,8 @@ mod tests {
         let plan = snap.plan.unwrap();
         assert_eq!(plan.five_hour.unwrap().pct, 30);
         assert_eq!(plan.seven_day.unwrap().pct, 45);
-        assert_eq!(snap.context["aaaa-1"], 8);
-        assert_eq!(snap.context["bbbb-2"], 61);
+        assert_eq!(snap.context["aaaa-1"].pct, Some(8));
+        assert_eq!(snap.context["bbbb-2"].pct, Some(61));
     }
 
     #[test]
@@ -336,9 +375,84 @@ mod tests {
         // API-key accounts send no rate_limits at all: still records context, prints nothing.
         let line = record(r#"{"session_id":"cccc-3","context_window":{"used_percentage":12}}"#, &dir, 3_000);
         assert_eq!(line, "");
-        assert_eq!(load(&dir, 3_001).context["cccc-3"], 12);
+        assert_eq!(load(&dir, 3_001).context["cccc-3"].pct, Some(12));
         // Garbage in must not panic or print.
         assert_eq!(record("not json", &dir, 3_000), "");
+    }
+
+    /// A status line input with a context part as Claude Code `version` sends it.
+    fn context_input(id: &str, version: Option<&str>, pct: f64, tokens: u64, window: u64) -> String {
+        let mut v = json!({"session_id": id, "context_window": {"used_percentage": pct, "total_input_tokens": tokens,
+            "context_window_size": window, "remaining_percentage": 100.0 - pct}});
+        if let Some(ver) = version {
+            v["version"] = json!(ver);
+        }
+        v.to_string()
+    }
+
+    #[test]
+    fn a_report_saves_the_room_its_figure_is_a_share_of() {
+        let dir = tmp("room");
+        // Claude Code 2.1.353, Opus 5.5 on auto: 300,000 tokens are 75% of the 400K auto-compact window.
+        record(&context_input("aaaa-1", Some("2.1.353"), 75.0, 300_000, 1_000_000), &dir, 1_000);
+        // Claude Code 2.1.335: the same tokens were reported against the whole window.
+        record(&context_input("bbbb-2", Some("2.1.335"), 30.0, 300_000, 1_000_000), &dir, 1_000);
+        // A 200k model with auto-compact off: the whole window.
+        record(&context_input("cccc-3", Some("2.1.353"), 40.0, 80_000, 200_000), &dir, 1_000);
+        // No version: the figure as Claude Code gave it, no room.
+        record(&context_input("dddd-4", None, 75.0, 300_000, 1_000_000), &dir, 1_000);
+        let snap = load(&dir, 1_001);
+        let got = |id: &str| snap.context[id];
+        assert_eq!(got("aaaa-1"), ContextReport { ts: 1_000, pct: Some(75), room: Some(400_000) });
+        assert_eq!(got("bbbb-2"), ContextReport { ts: 1_000, pct: Some(30), room: Some(1_000_000) });
+        assert_eq!(got("cccc-3").room, Some(200_000));
+        assert_eq!(got("dddd-4"), ContextReport { ts: 1_000, pct: Some(75), room: None });
+        // Right after /compact Claude Code sends no figure: the room learned before stays the conversation's.
+        let compacted = json!({"session_id": "aaaa-1", "version": "2.1.353", "context_window": {"used_percentage": null,
+            "total_input_tokens": 0, "context_window_size": 1_000_000}});
+        record(&compacted.to_string(), &dir, 1_100);
+        assert_eq!(load(&dir, 1_101).context["aaaa-1"], ContextReport { ts: 1_100, pct: None, room: Some(400_000) });
+        // A report too small to learn from keeps it too; one that says another room replaces it.
+        record(&context_input("aaaa-1", Some("2.1.353"), 0.0, 1_000, 1_000_000), &dir, 1_200);
+        assert_eq!(load(&dir, 1_201).context["aaaa-1"], ContextReport { ts: 1_200, pct: Some(0), room: Some(400_000) });
+        record(&context_input("aaaa-1", Some("2.1.353"), 10.0, 100_000, 1_000_000), &dir, 1_300);
+        assert_eq!(load(&dir, 1_301).context["aaaa-1"].room, Some(1_000_000));
+    }
+
+    #[test]
+    fn the_context_figure_means_one_thing_whichever_source_it_comes_from() {
+        let report = |pct: u8, room: Option<u64>| ContextReport { ts: 1_000, pct: Some(pct), room };
+        let before = 999_000; // the transcript last written before the report (ms)
+        let after = 1_001_000; // and after it
+        // Nothing reported: platoon's estimate against the whole window.
+        assert_eq!(context_figure(None, 300_000, after, 30), (30, false));
+        // New Claude Code, 400K auto-compact window: its figure stands while it is the newest...
+        let new = report(75, Some(400_000));
+        assert_eq!(context_figure(Some(&new), 300_000, before, 30), (75, true));
+        // ...and the same conversation measured by platoon after it reads the same...
+        assert_eq!(context_figure(Some(&new), 300_000, after, 30), (75, false));
+        // ...and moves on against the same room, into the warning above 80%.
+        assert_eq!(context_figure(Some(&new), 340_000, after, 34), (85, false));
+        // Old Claude Code: the whole window either way.
+        let old = report(30, Some(1_000_000));
+        assert_eq!(context_figure(Some(&old), 300_000, before, 30), (30, true));
+        assert_eq!(context_figure(Some(&old), 340_000, after, 34), (34, false));
+        // A 200k model: 150,000 tokens are 75% of it from either source.
+        let small = report(75, Some(200_000));
+        assert_eq!(context_figure(Some(&small), 150_000, after, 75), (75, false));
+        assert_eq!(context_figure(Some(&small), 150_000, before, 75), (75, true));
+        // A report that doesn't say its room (an older platoon's, no version): Claude Code's figure as it was.
+        let bare = ContextReport { ts: 1_000, pct: Some(61), room: None };
+        assert_eq!(context_figure(Some(&bare), 300_000, after, 30), (61, true));
+        // A report with no figure (right after /compact): the transcript against the room learned before, else the
+        // estimate.
+        let compacted = ContextReport { ts: 1_000, pct: None, room: Some(400_000) };
+        assert_eq!(context_figure(Some(&compacted), 40_000, before, 4), (10, false));
+        assert_eq!(context_figure(Some(&ContextReport { room: None, ..compacted }), 40_000, before, 4), (4, false));
+        // No tokens read from the transcript yet: the report.
+        assert_eq!(context_figure(Some(&new), 0, after, 0), (75, true));
+        // Past the room (resumed past it, before Claude Code says the room grew): never more than 100%.
+        assert_eq!(context_figure(Some(&new), 900_000, after, 90), (100, false));
     }
 
     #[test]

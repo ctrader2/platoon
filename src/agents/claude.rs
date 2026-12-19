@@ -759,6 +759,52 @@ pub fn window_size(t: &Transcript, large_off: bool) -> u64 {
     if large { LARGE_WINDOW } else { DEFAULT_WINDOW }
 }
 
+/// What Claude Code's status line input says about how full a conversation's context is, in platoon's meaning of the
+/// CONTEXT figure: the share of the room the conversation has before Claude Code compacts it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StatusContext {
+    /// Claude Code's own percentage (`context_window.used_percentage`), as it sent it.
+    pub pct: f64,
+    /// How many tokens `pct` is a share of, when platoon can tell: the auto-compact window from Claude Code 2.1.336 on
+    /// (learned from the percentage and the tokens in the context, `total_input_tokens`: the input names no auto-compact
+    /// window of its own), the model's whole window (`context_window_size`) before. None when the input doesn't say
+    /// enough (no version, no tokens, too small a figure).
+    pub room: Option<u64>,
+}
+
+/// The first Claude Code whose status line `used_percentage` counts against the auto-compact window, like `/context`
+/// (or the whole window while auto-compact is off). Before it, the percentage was of `context_window_size`, whatever
+/// the auto-compact window (which 2.1.334 brought near 400K on most 1M models, rolled out by Anthropic's servers).
+const PCT_OF_COMPACT_WINDOW_SINCE: (u64, u64, u64) = (2, 1, 336);
+
+/// A percentage this small (or 0) says too little about the room it is a share of to learn it.
+const LEARN_FROM_PCT: f64 = 1.0;
+
+/// The context part of a status line input (`context_window` and `version`). None while Claude Code has no percentage
+/// (early in a conversation, right after `/compact`). The auto-compact window itself comes from many places (the
+/// `autoCompactWindow` setting and its per-model `modelSettings` entries in every settings file, managed settings,
+/// `--autocompact`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, a window tuned per model by Anthropic's servers, raised for a
+/// conversation with a large system prompt, 1M for one resumed past 400K): only Claude Code knows a conversation's,
+/// and only its own percentage tells it.
+pub fn status_context(v: &Value) -> Option<StatusContext> {
+    let cw = v.get("context_window")?;
+    let pct = cw.get("used_percentage")?.as_f64().filter(|p| p.is_finite() && *p >= 0.0)?;
+    let tokens = cw.get("total_input_tokens").and_then(Value::as_u64);
+    let window = cw.get("context_window_size").and_then(Value::as_u64).filter(|w| *w > 0);
+    let of_compact_window =
+        v.get("version").and_then(Value::as_str).and_then(crate::versions::parse).map(|ver| ver >= PCT_OF_COMPACT_WINDOW_SINCE);
+    let room = match (of_compact_window, tokens) {
+        (Some(false), Some(_)) => window,
+        (Some(true), Some(t)) if t > 0 && pct >= LEARN_FROM_PCT => {
+            // Rounding can put the figure a little under the true one: never past the whole window.
+            let room = (t as f64 * 100.0 / pct).round() as u64;
+            Some(window.map_or(room, |w| room.min(w)))
+        }
+        _ => None,
+    };
+    Some(StatusContext { pct, room })
+}
+
 /// Is Claude Code's 1M window switched off (`CLAUDE_CODE_DISABLE_1M_CONTEXT`), in `env` (its value in platoon's own
 /// environment, which the sessions platoon starts inherit) or in the `env` of Claude Code's settings in `root`?
 pub fn large_window_off(root: &Path, env: Option<&str>) -> bool {
@@ -1863,6 +1909,44 @@ mod tests {
         assert_eq!(pretty_model("claude-sonnet-5[1m]"), "Sonnet 5 1M");
         assert_eq!(pretty_model("some-other-model"), "some-other-model");
         assert_eq!(pretty_model("claude-"), "claude-");
+    }
+
+    #[test]
+    fn the_status_line_says_which_room_its_percentage_is_a_share_of() {
+        let input = |version: Option<&str>, pct: Value, tokens: u64, window: u64| {
+            let mut v = json!({"context_window": {"used_percentage": pct, "total_input_tokens": tokens, "context_window_size": window}});
+            if let Some(ver) = version {
+                v["version"] = json!(ver);
+            }
+            status_context(&v)
+        };
+        let room =
+            |version: Option<&str>, pct: f64, tokens: u64, window: u64| input(version, json!(pct), tokens, window).and_then(|c| c.room);
+        // From 2.1.336 the percentage is of the auto-compact window: learned from it and the tokens.
+        assert_eq!(room(Some("2.1.336"), 75.0, 300_000, 1_000_000), Some(400_000), "auto at 400K on a 1M model");
+        assert_eq!(room(Some("2.1.353"), 30.0, 300_000, 1_000_000), Some(1_000_000), "/autocompact 1m");
+        assert_eq!(room(Some("2.1.353"), 37.5, 75_000, 200_000), Some(200_000), "a 200k model");
+        assert_eq!(room(Some("2.1.353"), 75.0, 150_000, 200_000), Some(200_000), "CLAUDE_CODE_DISABLE_1M_CONTEXT: 200k");
+        assert_eq!(room(Some("2.1.400"), 50.0, 250_000, 1_000_000), Some(500_000), "a later version, a 500K window");
+        // A figure rounded down never makes the room bigger than the whole window.
+        assert_eq!(room(Some("2.1.353"), 37.0, 75_000, 200_000), Some(200_000));
+        // Too small a figure to learn from.
+        assert_eq!(room(Some("2.1.353"), 0.0, 2_000, 1_000_000), None);
+        assert_eq!(room(Some("2.1.353"), 0.4, 2_000, 1_000_000), None);
+        // Before 2.1.336 the percentage was of the whole window, whatever the auto-compact window.
+        assert_eq!(room(Some("2.1.335"), 30.0, 300_000, 1_000_000), Some(1_000_000));
+        assert_eq!(room(Some("2.1.334"), 15.0, 30_000, 200_000), Some(200_000));
+        assert_eq!(room(Some("2.0.99"), 15.0, 30_000, 200_000), Some(200_000));
+        // No version, or one that can't be read: the figure as it is, its room unknown.
+        let bare = input(None, json!(75.0), 300_000, 1_000_000).unwrap();
+        assert_eq!(bare, StatusContext { pct: 75.0, room: None });
+        assert_eq!(room(Some("next"), 75.0, 300_000, 1_000_000), None);
+        // No figure yet (early in a conversation, right after /compact): nothing.
+        assert_eq!(input(Some("2.1.353"), Value::Null, 0, 1_000_000), None);
+        assert_eq!(status_context(&json!({"session_id": "x"})), None);
+        // An older input with the percentage alone.
+        let old = status_context(&json!({"context_window": {"used_percentage": 12}})).unwrap();
+        assert_eq!(old, StatusContext { pct: 12.0, room: None });
     }
 
     #[test]

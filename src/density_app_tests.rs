@@ -329,3 +329,56 @@ fn at_120_columns_the_sessions_footer_keeps_t_draft_tasks_and_lets_rename_go_fir
     let f = flat(&lines);
     assert!(f.contains("t draft tasks") && f.contains("r rename") && f.contains("s settings"), "{f}");
 }
+
+#[test]
+fn one_conversation_shows_one_context_figure_from_claude_code_or_platoon_and_warns_near_compacting() {
+    let w = World::new("d-context-room");
+    let at = crate::testkit::now_ms() - 10 * 60_000;
+    const T: &str = "/srv/talk";
+    // Opus 5.5 (a 1M model) at `tokens` in a reply at `ms`: the conversation `talk`, and `alone`, which nothing reports for.
+    let reply = |cwd: &str, ms: u64, tokens: u64| {
+        serde_json::json!({"type":"assistant","cwd":cwd,"timestamp":crate::testkit::iso(ms),"message":{"model":"claude-opus-5-5",
+            "usage":{"input_tokens":1_000,"cache_creation_input_tokens":0,"cache_read_input_tokens":tokens - 1_000,"output_tokens":50}}})
+        .to_string()
+    };
+    let prompt = |cwd: &str, ms: u64| {
+        serde_json::json!({"type":"user","cwd":cwd,"timestamp":crate::testkit::iso(ms - 5_000),"message":{"role":"user","content":"go on"}})
+            .to_string()
+    };
+    w.transcript_lines("talk-1", &[prompt(T, at), reply(T, at, 300_000)]);
+    w.transcript_lines("alone-2", &[prompt("/srv/alone", at - 60_000), reply("/srv/alone", at - 60_000, 340_000)]);
+    // Claude Code 2.1.353's status line after that reply: 300,000 tokens are 75% of its 400K auto-compact window.
+    let input = serde_json::json!({"session_id": "talk-1", "version": "2.1.353", "context_window": {
+        "used_percentage": 75, "remaining_percentage": 25, "total_input_tokens": 300_000, "context_window_size": 1_000_000}});
+    crate::usage::record(&input.to_string(), &w.cache, at / 1000 + 1);
+
+    let look = |app: &App, name: &str| {
+        let (lines, term) = shown(app, 80, 24);
+        let x = col_of(&lines[row_of(&lines, "STATUS")], "CONTEXT");
+        let y = row_of(&lines, name);
+        let text: String = lines[y].chars().skip(x).take(4).collect();
+        (text.trim().to_string(), term.backend().buffer()[(x as u16, y as u16)].fg)
+    };
+    let mut app = w.app();
+    app.notice = None;
+    let t = app.theme.clone();
+    let talk = app.sessions.iter().find(|s| s.id == "talk-1").unwrap();
+    assert_eq!((talk.context_pct, talk.context_exact), (75, true), "Claude Code's own figure");
+    assert_eq!(look(&app, "talk "), ("75%".to_string(), t.subtext));
+    // Nothing reported for `alone`: the share of the whole window, never a guess at where Claude Code compacts.
+    assert_eq!(look(&app, "alone "), ("34%".to_string(), t.subtext));
+
+    // The conversation goes on (a prompt the user typed, then a reply) before the status line has reported again.
+    w.transcript_lines("talk-1", &[prompt(T, at), reply(T, at, 300_000), prompt(T, at + 60_000)]);
+    let mut app = w.app();
+    app.notice = None;
+    let talk = app.sessions.iter().find(|s| s.id == "talk-1").unwrap();
+    assert_eq!((talk.context_pct, talk.context_exact), (75, false), "platoon's figure for the same tokens is Claude Code's");
+    assert_eq!(look(&app, "talk "), ("75%".to_string(), t.subtext));
+    w.transcript_lines("talk-1", &[prompt(T, at), reply(T, at, 300_000), prompt(T, at + 60_000), reply(T, at + 60_000, 340_000)]);
+    let mut app = w.app();
+    app.notice = None;
+    // 340,000 of the 400K room Claude Code reported: 85%, in the warning color (of the whole 1M window it would be 34%).
+    assert_eq!(look(&app, "talk "), ("85%".to_string(), t.warn));
+    assert_eq!(look(&app, "alone "), ("34%".to_string(), t.subtext));
+}

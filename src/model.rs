@@ -83,11 +83,16 @@ pub struct Session {
     pub status: Status,
     /// Claude finished and the user hasn't looked at the output yet.
     pub unread: bool,
+    /// How full the context is (`usage::context_figure`): the share of the room before Claude Code compacts the
+    /// conversation where Claude Code has said where that is, else of the model's whole window.
     pub context_pct: u8,
-    /// True when the percentage comes from Claude Code itself, false when platoon estimated it.
+    /// True when the percentage comes from Claude Code itself, false when platoon worked it out.
     pub context_exact: bool,
-    /// Platoon's own estimate from the transcript, used whenever Claude hasn't reported an exact figure.
+    /// Platoon's own estimate from the transcript against the model's whole window, used when Claude Code hasn't
+    /// reported for the conversation.
     pub context_est: u8,
+    /// The tokens in the context at the transcript's last reply (0: none read yet).
+    pub context_tokens: u64,
     pub description: String,
     /// Latest activity in the transcript, ms since the epoch. Rows are ordered by it.
     pub last_active: u64,

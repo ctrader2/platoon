@@ -1609,8 +1609,8 @@ impl App {
         let snap = usage::load(&self.cache, usage::now());
         for s in &mut self.sessions {
             s.archived = self.archive.contains(&s.id);
-            s.context_exact = snap.context.contains_key(&s.id);
-            s.context_pct = snap.context.get(&s.id).copied().unwrap_or(s.context_est);
+            let report = if s.agent == Agent::Claude { snap.context.get(&s.id) } else { None };
+            (s.context_pct, s.context_exact) = usage::context_figure(report, s.context_tokens, s.last_active, s.context_est);
             s.procs.clear();
             let Some(ls) = by_id.get(s.id.as_str()) else {
                 s.status = Status::Idle;
@@ -1858,6 +1858,7 @@ impl App {
         let branch = t.branch.clone().filter(|b| b != "HEAD");
         let model = t.model.as_deref().map(|m| agent.model_name(m));
         let mut s = self.session(agent, e.id.clone(), cwd, branch, model, est, description, e.last_active_ms());
+        s.context_tokens = t.context_tokens;
         if !t.extra_dirs.is_empty() {
             s.extra_dirs = t.extra_dirs.iter().map(|d| dirs::tilde(d, &self.home)).collect();
             s.rehaystack();
@@ -1915,6 +1916,7 @@ impl App {
             context_pct: est,
             context_exact: false,
             context_est: est,
+            context_tokens: 0,
             description,
             last_active,
             archived: false,

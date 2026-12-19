@@ -6,6 +6,15 @@ here.
 
 ## [Unreleased]
 
+### Fixed
+
+- The CONTEXT figure of a Claude conversation now always says how close it is to Claude Code compacting it. Since
+  Claude Code 2.1.334 most 1M models compact near 400K tokens, and since 2.1.336 Claude Code's own figure counts against
+  that point while platoon's counted against the whole 1M window, so one conversation could read 85% and then 34%, and
+  platoon's figure never turned the warning color. platoon now learns where a conversation compacts from Claude Code's
+  status line and measures against that between reports too. A conversation the status line hasn't reported for is
+  still measured against the whole window: platoon doesn't guess where Claude Code compacts it.
+
 ## [1.6.0] - 2026-11-22
 
 ### Added
