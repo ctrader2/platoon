@@ -6,26 +6,31 @@ here.
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-19
+
 ### Added
 
 - In Claude Code's full-screen mode (`/tui fullscreen`), a `shift`-click now reaches Claude Code, so you can select by
-  clicking where the selection starts and `shift`-clicking where it ends (Claude Code 2.1.345 and later), in a terminal
-  that passes `shift`-clicks on (most keep them for their own selection). `alt` and `ctrl` held with a click reach it
-  too, and so does the pointer moving over the session when Claude Code asks for that.
+  clicking where the selection starts and `shift`-clicking where it ends (Claude Code 2.1.345 and later). This needs a
+  terminal that passes `shift`-clicks on; most keep them for their own selection. `alt` and `ctrl` held with a click
+  reach Claude Code too, and so does the pointer moving over the session when Claude Code asks for that.
 - The back key can be `ctrl+]`, with a notice that Claude Code uses it to open links.
+
+### Changed
+
+- platoon is checked with Claude Code 2.1.353 and Codex 0.179.0.
 
 ### Fixed
 
-- The CONTEXT figure of a Claude conversation now always says how close it is to Claude Code compacting it. Since
-  Claude Code 2.1.334 most 1M models compact near 400K tokens, and since 2.1.336 Claude Code's own figure counts against
-  that point while platoon's counted against the whole 1M window, so one conversation could read 85% and then 34%, and
-  platoon's figure never turned the warning color. platoon now learns where a conversation compacts from Claude Code's
-  status line and measures against that between reports too. A conversation the status line hasn't reported for is
-  still measured against the whole window: platoon doesn't guess where Claude Code compacts it.
-- A task on Claude Code moves files in its worktree without asking again. Since Claude Code 2.1.340, accept edits mode
-  asks before every `mv`, so a task stopped at a permission prompt each time it moved a file. Now platoon lets an `mv`
-  through when everything it moves stays inside the task's worktree and the task's own folder; Claude Code still asks
-  for anything else, for a path that leads outside, and for files it guards, such as `.git`, `.claude` or `CLAUDE.md`.
+- A Claude conversation's CONTEXT figure now always says how close it is to Claude Code compacting it. Claude Code
+  compacts most 1M models near 400K tokens, and its own figure counts against that point while platoon's counted
+  against the whole window, so one conversation could read 85% and then 34%, and rarely turned the warning color.
+  platoon now learns where a conversation compacts from Claude Code's status line. A conversation the status line
+  hasn't reported for is still measured against the model's whole window.
+- A task on Claude Code moves files in its worktree without stopping to ask. Since Claude Code 2.1.340 every `mv`
+  asked first; platoon now lets one through when everything it moves stays inside the task's worktree and the task's
+  own folder. Claude Code still asks for anything else, for a path that leads outside, and for files it guards, such
+  as `.git`, `.claude` or `CLAUDE.md`.
 - `ctrl+]` typed in a session reached it as the digit 5, so Claude Code's key for opening the link under its cursor
   (2.1.348 and later) didn't work in platoon. `ctrl+\` and `ctrl+_` came through as 4 and 7 the same way, in sessions
   and in the notes editor. All three now send what a terminal sends.
@@ -301,7 +306,8 @@ both.
 - **Version notices**: platoon says once when your Claude Code or Codex is newer than the version it was checked with,
   and, once a day at most, whether a newer platoon is out (a setting switches this check off).
 
-[Unreleased]: https://github.com/ctrader2/platoon/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/ctrader2/platoon/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/ctrader2/platoon/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/ctrader2/platoon/compare/v1.5.2...v1.6.0
 [1.5.2]: https://github.com/ctrader2/platoon/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/ctrader2/platoon/compare/v1.5.0...v1.5.1
