@@ -57,16 +57,20 @@ pub enum Mouse {
     Wheel {
         up: bool,
     },
+    /// The pointer moved to another cell with no button held (what Claude Code's links and buttons react to).
+    Hover,
 }
 
 impl Mouse {
     /// The session's mouse mode asks to hear this: every mode the presses and the wheel, all but the press-only one
-    /// (X10) the releases, and only the two that follow the pointer the drags.
+    /// (X10) the releases, only the two that follow the pointer the drags, and only the one that follows every motion
+    /// (1003) the pointer moving with no button held.
     fn heard_in(self, mode: vt100::MouseProtocolMode) -> bool {
         use vt100::MouseProtocolMode::{AnyMotion, ButtonMotion, None, Press};
         match self {
             _ if mode == None => false,
             Mouse::Drag => matches!(mode, ButtonMotion | AnyMotion),
+            Mouse::Hover => mode == AnyMotion,
             Mouse::Release => mode != Press,
             Mouse::Press | Mouse::Wheel { .. } => true,
         }
@@ -152,16 +156,16 @@ impl Client {
         lock(&self.parser).screen().application_cursor()
     }
 
-    /// What to send the session for this mouse event at this cell (1-based, within the session's screen), or None
-    /// when the session has not asked to hear it: then the wheel is ours, to scroll what we have. Empty when it has
-    /// asked but the cell cannot be told to it (a very wide screen): the event is dropped.
-    pub fn mouse_report(&self, what: Mouse, col: u16, row: u16) -> Option<Vec<u8>> {
+    /// What to send the session for this mouse event at this cell (1-based, within the session's screen), with the
+    /// modifier keys `held`, or None when the session has not asked to hear it: then the wheel is ours, to scroll what
+    /// we have. Empty when it has asked but the cell cannot be told to it (a very wide screen): the event is dropped.
+    pub fn mouse_report(&self, what: Mouse, col: u16, row: u16, held: KeyModifiers) -> Option<Vec<u8>> {
         let p = lock(&self.parser);
         let screen = p.screen();
         if !what.heard_in(screen.mouse_protocol_mode()) {
             return None;
         }
-        Some(mouse_report(what, col, row, screen.mouse_protocol_encoding()).unwrap_or_default())
+        Some(mouse_report(what, col, row, held, screen.mouse_protocol_encoding()).unwrap_or_default())
     }
 
     /// What the session has asked to put on the clipboard since this was last asked, taken.
@@ -171,17 +175,26 @@ impl Client {
 }
 
 /// The report a terminal sends for a mouse event at a 1-based cell, in the way the session asked for. The button is
-/// numbered as terminals do: the left one 0, plus 32 while it moves held, the wheel 64 up and 65 down. A release is
-/// SGR's lowercase `m` with the button that was let go; the older encodings can't say which, and send button 3. None
-/// when the cell does not fit the encoding (the plain one stops at 223).
-pub fn mouse_report(what: Mouse, col: u16, row: u16, encoding: vt100::MouseProtocolEncoding) -> Option<Vec<u8>> {
+/// numbered as terminals do: the left one 0, plus 32 while it moves held, the wheel 64 up and 65 down, a move with no
+/// button 35 (no button is 3); the modifier keys held add their bits, shift 4, alt 8 and ctrl 16, in every report and
+/// every encoding (Claude Code's full screen mode selects to a Shift-click). A release is SGR's lowercase `m` with
+/// the button that was let go; the older encodings can't say which, and send button 3. None when the cell does not
+/// fit the encoding (the plain one stops at 223).
+pub fn mouse_report(what: Mouse, col: u16, row: u16, held: KeyModifiers, encoding: vt100::MouseProtocolEncoding) -> Option<Vec<u8>> {
     let button = match what {
         Mouse::Press | Mouse::Release => 0u16,
         Mouse::Drag => 32,
         Mouse::Wheel { up } => 64 + u16::from(!up),
+        Mouse::Hover => 35,
     };
     let release = what == Mouse::Release;
-    let plain_button = if release { 3 } else { button };
+    let mods = [(KeyModifiers::SHIFT, 4), (KeyModifiers::ALT, 8), (KeyModifiers::CONTROL, 16)]
+        .into_iter()
+        .filter(|(m, _)| held.contains(*m))
+        .map(|(_, bit)| bit)
+        .sum::<u16>();
+    let plain_button = if release { 3 } else { button } + mods;
+    let button = button + mods;
     match encoding {
         vt100::MouseProtocolEncoding::Sgr => Some(format!("\x1b[<{button};{col};{row}{}", if release { 'm' } else { 'M' }).into_bytes()),
         vt100::MouseProtocolEncoding::Default => {
@@ -259,14 +272,17 @@ pub fn key_bytes(k: KeyEvent, app_cursor: bool) -> Vec<u8> {
     match k.code {
         KeyCode::Char(c) => {
             if ctrl {
+                // A terminal sends Ctrl+\ ] ^ _ as 0x1c to 0x1f, which crossterm reads back as Ctrl+4 to Ctrl+7 (the
+                // keys that send the same bytes on a VT220): Ctrl+] (Claude Code opens the link under its cursor with
+                // it) arrives here as Ctrl+5.
                 let b = match c {
                     'a'..='z' | 'A'..='Z' => Some(c.to_ascii_lowercase() as u8 - b'a' + 1),
                     ' ' | '@' | '2' => Some(0),
                     '[' => Some(27),
-                    '\\' => Some(28),
-                    ']' => Some(29),
+                    '\\' | '4' => Some(28),
+                    ']' | '5' => Some(29),
                     '^' | '6' => Some(30),
-                    '_' | '/' => Some(31),
+                    '_' | '/' | '7' => Some(31),
                     _ => None,
                 };
                 if let Some(b) = b {
@@ -298,7 +314,8 @@ pub fn key_bytes(k: KeyEvent, app_cursor: bool) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Client, F_OUTPUT, Mouse, mouse_report, read_output, write_frame};
+    use super::{Client, F_OUTPUT, Mouse, key_bytes, mouse_report, read_output, write_frame};
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::{
         os::unix::net::UnixStream,
         sync::{
@@ -309,8 +326,13 @@ mod tests {
     };
     use vt100::MouseProtocolEncoding::{Default, Sgr, Utf8};
 
+    const NONE: KeyModifiers = KeyModifiers::NONE;
+    const SHIFT: KeyModifiers = KeyModifiers::SHIFT;
+    const ALT: KeyModifiers = KeyModifiers::ALT;
+    const CTRL: KeyModifiers = KeyModifiers::CONTROL;
+
     fn wheel_report(up: bool, col: u16, row: u16, encoding: vt100::MouseProtocolEncoding) -> Option<Vec<u8>> {
-        mouse_report(Mouse::Wheel { up }, col, row, encoding)
+        mouse_report(Mouse::Wheel { up }, col, row, NONE, encoding)
     }
 
     fn closed_within(closed: &AtomicBool, wait: Duration) -> bool {
@@ -374,15 +396,107 @@ mod tests {
 
     #[test]
     fn the_left_button_is_0_held_while_moving_32_and_a_release_is_lowercase_in_sgr_and_button_3_otherwise() {
-        assert_eq!(mouse_report(Mouse::Press, 10, 5, Sgr).unwrap(), b"\x1b[<0;10;5M");
-        assert_eq!(mouse_report(Mouse::Drag, 11, 4, Sgr).unwrap(), b"\x1b[<32;11;4M");
-        assert_eq!(mouse_report(Mouse::Release, 12, 4, Sgr).unwrap(), b"\x1b[<0;12;4m");
-        assert_eq!(mouse_report(Mouse::Press, 10, 5, Default).unwrap(), [0x1b, b'[', b'M', 32, 42, 37]);
-        assert_eq!(mouse_report(Mouse::Drag, 10, 5, Default).unwrap(), [0x1b, b'[', b'M', 64, 42, 37]);
-        assert_eq!(mouse_report(Mouse::Release, 10, 5, Default).unwrap(), [0x1b, b'[', b'M', 35, 42, 37]);
-        assert_eq!(mouse_report(Mouse::Release, 200, 5, Utf8).unwrap(), "\x1b[M\u{23}\u{e8}\u{25}".as_bytes());
-        assert_eq!(mouse_report(Mouse::Press, 224, 5, Default), None, "past what the plain encoding can say");
-        assert_eq!(mouse_report(Mouse::Press, u16::MAX, 5, Default), None, "and no overflow on the way");
+        assert_eq!(mouse_report(Mouse::Press, 10, 5, NONE, Sgr).unwrap(), b"\x1b[<0;10;5M");
+        assert_eq!(mouse_report(Mouse::Drag, 11, 4, NONE, Sgr).unwrap(), b"\x1b[<32;11;4M");
+        assert_eq!(mouse_report(Mouse::Release, 12, 4, NONE, Sgr).unwrap(), b"\x1b[<0;12;4m");
+        assert_eq!(mouse_report(Mouse::Press, 10, 5, NONE, Default).unwrap(), [0x1b, b'[', b'M', 32, 42, 37]);
+        assert_eq!(mouse_report(Mouse::Drag, 10, 5, NONE, Default).unwrap(), [0x1b, b'[', b'M', 64, 42, 37]);
+        assert_eq!(mouse_report(Mouse::Release, 10, 5, NONE, Default).unwrap(), [0x1b, b'[', b'M', 35, 42, 37]);
+        assert_eq!(mouse_report(Mouse::Release, 200, 5, NONE, Utf8).unwrap(), "\x1b[M\u{23}\u{e8}\u{25}".as_bytes());
+        assert_eq!(mouse_report(Mouse::Press, 224, 5, NONE, Default), None, "past what the plain encoding can say");
+        assert_eq!(mouse_report(Mouse::Press, u16::MAX, 5, NONE, Default), None, "and no overflow on the way");
+    }
+
+    #[test]
+    fn the_keys_held_add_shift_4_alt_8_and_ctrl_16_to_every_report_in_every_encoding() {
+        // A Shift-click: the press, the drag and the release all carry it, as xterm and the terminals after it send.
+        assert_eq!(mouse_report(Mouse::Press, 10, 5, SHIFT, Sgr).unwrap(), b"\x1b[<4;10;5M");
+        assert_eq!(mouse_report(Mouse::Drag, 11, 5, SHIFT, Sgr).unwrap(), b"\x1b[<36;11;5M");
+        assert_eq!(mouse_report(Mouse::Release, 11, 5, SHIFT, Sgr).unwrap(), b"\x1b[<4;11;5m");
+        assert_eq!(mouse_report(Mouse::Press, 10, 5, ALT, Sgr).unwrap(), b"\x1b[<8;10;5M");
+        assert_eq!(mouse_report(Mouse::Press, 10, 5, CTRL, Sgr).unwrap(), b"\x1b[<16;10;5M");
+        assert_eq!(mouse_report(Mouse::Press, 10, 5, SHIFT | ALT | CTRL, Sgr).unwrap(), b"\x1b[<28;10;5M");
+        assert_eq!(mouse_report(Mouse::Wheel { up: true }, 10, 5, CTRL, Sgr).unwrap(), b"\x1b[<80;10;5M");
+        // The plain encoding: each value plus 32; a release is button 3, still with the keys held.
+        assert_eq!(mouse_report(Mouse::Press, 10, 5, SHIFT, Default).unwrap(), [0x1b, b'[', b'M', 32 + 4, 42, 37]);
+        assert_eq!(mouse_report(Mouse::Drag, 10, 5, SHIFT, Default).unwrap(), [0x1b, b'[', b'M', 32 + 36, 42, 37]);
+        assert_eq!(mouse_report(Mouse::Release, 10, 5, SHIFT, Default).unwrap(), [0x1b, b'[', b'M', 32 + 3 + 4, 42, 37]);
+        assert_eq!(mouse_report(Mouse::Press, 10, 5, SHIFT | ALT | CTRL, Default).unwrap(), [0x1b, b'[', b'M', 32 + 28, 42, 37]);
+        // UTF-8: the same values, each a character.
+        assert_eq!(mouse_report(Mouse::Press, 10, 5, SHIFT, Utf8), mouse_report(Mouse::Press, 10, 5, SHIFT, Default));
+        assert_eq!(mouse_report(Mouse::Release, 200, 5, SHIFT, Utf8).unwrap(), "\x1b[M\u{27}\u{e8}\u{25}".as_bytes());
+        // A key platoon doesn't pass on (the terminal's super key, say) changes nothing.
+        assert_eq!(mouse_report(Mouse::Press, 10, 5, KeyModifiers::SUPER, Sgr).unwrap(), b"\x1b[<0;10;5M");
+    }
+
+    #[test]
+    fn a_move_with_no_button_is_button_35_and_only_the_every_motion_mode_hears_it() {
+        assert_eq!(mouse_report(Mouse::Hover, 10, 5, NONE, Sgr).unwrap(), b"\x1b[<35;10;5M");
+        assert_eq!(mouse_report(Mouse::Hover, 10, 5, SHIFT, Sgr).unwrap(), b"\x1b[<39;10;5M");
+        assert_eq!(mouse_report(Mouse::Hover, 10, 5, NONE, Default).unwrap(), [0x1b, b'[', b'M', 32 + 35, 42, 37]);
+        let hears = |setup: &str| client_after(setup).mouse_report(Mouse::Hover, 1, 1, NONE).is_some();
+        assert!(hears("\x1b[?1003h\x1b[?1006h"));
+        for setup in ["", "\x1b[?9h", "\x1b[?1000h", "\x1b[?1002h\x1b[?1006h", "\x1b[?1003h\x1b[?1003l"] {
+            assert!(!hears(setup), "{setup:?}");
+        }
+    }
+
+    #[test]
+    fn shift_left_and_ctrl_bracket_are_sent_as_a_terminal_sends_them() {
+        let key = |code, m| key_bytes(KeyEvent::new(code, m), false);
+        // Shift+Left at Claude Code's empty prompt starts its keyboard selection: xterm's form with modifier 2.
+        assert_eq!(key(KeyCode::Left, SHIFT), b"\x1b[1;2D");
+        assert_eq!(key_bytes(KeyEvent::new(KeyCode::Left, SHIFT), true), b"\x1b[1;2D", "with the cursor keys in application mode too");
+        assert_eq!(key(KeyCode::Right, SHIFT), b"\x1b[1;2C");
+        // Ctrl+] opens the link under Claude Code's cursor: 0x1d. crossterm reads that byte back as Ctrl+5.
+        assert_eq!(key(KeyCode::Char(']'), CTRL), [0x1d]);
+        assert_eq!(key(KeyCode::Char('5'), CTRL), [0x1d]);
+        // Its neighbors, read back the same way: Ctrl+\ (Ctrl+4), Ctrl+^ (Ctrl+6), Ctrl+_ (Ctrl+7).
+        assert_eq!(key(KeyCode::Char('4'), CTRL), [0x1c]);
+        assert_eq!(key(KeyCode::Char('6'), CTRL), [0x1e]);
+        assert_eq!(key(KeyCode::Char('7'), CTRL), [0x1f]);
+        assert_eq!(key(KeyCode::Char('5'), NONE), b"5", "a plain 5 is still a 5");
+    }
+
+    #[test]
+    fn pictures_pointer_shapes_and_terminal_questions_leave_nothing_on_the_screen_and_get_no_answer() {
+        // What Claude Code 2.1.353 may send in full screen mode: kitty's graphics (a picture, and the question whether
+        // the terminal draws them), the pointer shape over a link (OSC 22, BEL- or ST-ended), and its questions to the
+        // terminal (its version, kitty's keyboard flags, whether it reports the mouse in pixels, 1016) and pixels
+        // asked for. platoon draws none of it and answers none of it: the session hears nothing back and draws text.
+        let (client, mut host) = Client::for_test(24, 80);
+        host.set_nonblocking(true).unwrap();
+        let picture = format!("\x1b_Ga=T,f=100,i=7,q=2;{}\x1b\\", "iVBORw0KGgo".repeat(400));
+        let parts = [
+            "\x1b[?1049h\x1b[?1003h\x1b[?1006h\x1b[Hbefore ",
+            "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\",
+            &picture[..picture.len() / 2],
+            &picture[picture.len() / 2..],
+            "\x1b]22;pointer\x1b\\\x1b]22;default\x07",
+            "\x1b[>q\x1b[?u\x1b[?1016$p\x1b[?2026$p\x1b[16t\x1b[?1016h",
+            "after",
+        ];
+        for part in parts {
+            client.parser.lock().unwrap().process(part.as_bytes());
+        }
+        let p = client.parser.lock().unwrap();
+        let screen = p.screen();
+        assert_eq!(screen.contents().lines().next(), Some("before after"));
+        assert_eq!(screen.cursor_position(), (0, 12), "nothing took a cell");
+        assert_eq!(screen.mouse_protocol_mode(), vt100::MouseProtocolMode::AnyMotion);
+        assert_eq!(screen.mouse_protocol_encoding(), Sgr, "pixels asked for: still cells, as a terminal without them");
+        drop(p);
+        let mut answer = [0u8; 64];
+        assert!(std::io::Read::read(&mut host, &mut answer).is_err(), "no answer goes back to the session");
+        assert_eq!(client.take_copy(), None);
+        // The host's own emulator, whose screen a window connecting later is sent, the same.
+        let mut emulator = crate::host::emulator(24, 80, crate::host::SCROLLBACK);
+        for part in parts {
+            emulator.process(part.as_bytes());
+        }
+        let snapshot = emulator.screen().state_formatted();
+        assert!(!snapshot.contains("\x1b_G") && !snapshot.contains("\x1b]22"), "{snapshot:?}");
+        assert_eq!(client_after(&snapshot).parser.lock().unwrap().screen().contents().lines().next(), Some("before after"));
     }
 
     /// A client whose session has sent `setup`.
@@ -396,7 +510,7 @@ mod tests {
     fn each_mouse_mode_hears_what_it_asked_for() {
         let heard = |setup: &str| {
             let c = client_after(setup);
-            [Mouse::Press, Mouse::Drag, Mouse::Release, Mouse::Wheel { up: true }].map(|m| c.mouse_report(m, 1, 1).is_some())
+            [Mouse::Press, Mouse::Drag, Mouse::Release, Mouse::Wheel { up: true }].map(|m| c.mouse_report(m, 1, 1, NONE).is_some())
         };
         assert_eq!(heard(""), [false; 4], "not asked: nothing");
         assert_eq!(heard("\x1b[?9h"), [true, false, false, true], "X10: presses only");

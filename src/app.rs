@@ -2533,7 +2533,7 @@ impl App {
 
     /// Leave the attached view. Only our connection closes; the session keeps running.
     fn detach(&mut self) {
-        self.let_go_in_session(None);
+        self.let_go_in_session(None, KeyModifiers::NONE);
         self.client = None;
         self.mode = Mode::List;
         self.clear_selection();
@@ -3417,7 +3417,7 @@ impl App {
                         let over_screen = area.contains((m.column, m.row).into());
                         let report = match &self.client {
                             Some(c) if over_screen && !self.attached_paused() => {
-                                c.mouse_report(Mouse::Wheel { up }, m.column - area.x + 1, m.row - area.y + 1)
+                                c.mouse_report(Mouse::Wheel { up }, m.column - area.x + 1, m.row - area.y + 1, m.modifiers)
                             }
                             _ => None,
                         };
@@ -3517,17 +3517,19 @@ impl App {
             MouseEventKind::Drag(MouseButton::Left) => self.extend_selection(m),
             MouseEventKind::Up(MouseButton::Left) if self.pressed_in_session.is_some() => {
                 let at = self.session_cell(m);
-                self.let_go_in_session(Some(at));
+                self.let_go_in_session(Some(at), m.modifiers);
             }
             MouseEventKind::Up(MouseButton::Left) => self.finish_selection(),
-            // The pointer moving with no button held: a release the terminal never reported (it was let go outside
-            // the window). The session is told it was let go where it last heard of the pointer; whatever happens to
-            // our selection, the view stops scrolling.
+            // The pointer moving with no button held: first, a release the terminal never reported (it was let go
+            // outside the window). The session is told it was let go where it last heard of the pointer; whatever
+            // happens to our selection, the view stops scrolling. Then the move itself, to a session that asked to
+            // hear every motion.
             MouseEventKind::Moved => {
-                self.let_go_in_session(None);
+                self.let_go_in_session(None, m.modifiers);
                 if let Some(d) = &mut self.drag {
                     d.past = None;
                 }
+                self.hover_in_session(m);
             }
             _ => {}
         }
@@ -3563,7 +3565,7 @@ impl App {
     fn press_on_text(&mut self, m: MouseEvent) {
         self.clear_selection();
         // A press while one is still held: the release was never reported.
-        self.let_go_in_session(None);
+        self.let_go_in_session(None, m.modifiers);
         if !matches!(self.mode, Mode::Attached(_)) || self.attached_paused() {
             return;
         }
@@ -3576,7 +3578,7 @@ impl App {
             self.last_click = None;
             let at = self.session_cell(m);
             self.pressed_in_session = Some(at);
-            self.tell_session(Mouse::Press, at);
+            self.tell_session(Mouse::Press, at, m.modifiers);
         } else {
             self.begin_selection(m);
         }
@@ -3591,14 +3593,15 @@ impl App {
         (col + 1, row + 1)
     }
 
-    /// Tell the session what the mouse did at a cell of its screen, when it has asked to hear that. Never a paused
-    /// session, which must not be written to.
-    fn tell_session(&mut self, what: Mouse, (col, row): (u16, u16)) {
+    /// Tell the session what the mouse did at a cell of its screen, with the modifier keys `held` (a Shift-click
+    /// selects up to it in Claude Code's full screen mode), when it has asked to hear that. Never a paused session,
+    /// which must not be written to.
+    fn tell_session(&mut self, what: Mouse, (col, row): (u16, u16), held: KeyModifiers) {
         if self.attached_paused() {
             return;
         }
         let Some(client) = self.client.as_mut() else { return };
-        if let Some(report) = client.mouse_report(what, col, row)
+        if let Some(report) = client.mouse_report(what, col, row, held)
             && !report.is_empty()
         {
             // The session answers on its live screen.
@@ -3611,15 +3614,26 @@ impl App {
     fn drag_in_session(&mut self, m: MouseEvent) {
         let at = self.session_cell(m);
         if self.pressed_in_session.replace(at) != Some(at) {
-            self.tell_session(Mouse::Drag, at);
+            self.tell_session(Mouse::Drag, at, m.modifiers);
         }
     }
 
     /// The press the session was told of is let go: at `at`, or where it last heard of the pointer. Nothing when no
     /// press of the session's is held.
-    fn let_go_in_session(&mut self, at: Option<(u16, u16)>) {
+    fn let_go_in_session(&mut self, at: Option<(u16, u16)>, held: KeyModifiers) {
         let Some(last) = self.pressed_in_session.take() else { return };
-        self.tell_session(Mouse::Release, at.unwrap_or(last));
+        self.tell_session(Mouse::Release, at.unwrap_or(last), held);
+    }
+
+    /// The pointer moved over the session's text with no button held: told to a session that asked to hear every
+    /// motion (Claude Code shows a link's address and changes the pointer over it), as a terminal tells it. Not
+    /// over platoon's own parts of the screen (the status bar), which are outside the session's window.
+    fn hover_in_session(&mut self, m: MouseEvent) {
+        if !matches!(self.mode, Mode::Attached(_)) || !self.term_area().contains((m.column, m.row).into()) {
+            return;
+        }
+        let at = self.session_cell(m);
+        self.tell_session(Mouse::Hover, at, m.modifiers);
     }
 
     /// A press on the session's text starts platoon's selection (a double or triple click one by word or line). It

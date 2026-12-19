@@ -287,6 +287,35 @@ fn in_a_session_the_back_key_leaves_and_everything_else_goes_to_claude() {
 }
 
 #[test]
+fn claude_codes_selection_and_link_keys_reach_the_session_and_ctrl_bracket_can_be_the_back_key_with_a_notice() {
+    let w = World::new("keys-fullscreen");
+    let mut app = w.app();
+    let (client, mut host) = for_test(20, 70);
+    app.client = Some(client);
+    app.mode = Mode::Attached(4242);
+    // Shift+Left (Claude Code's keyboard selection from an empty prompt), Shift+Right, then Ctrl+] (it opens the link
+    // under that cursor), which crossterm reads from the terminal's 0x1d as Ctrl+5.
+    app.on_key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
+    app.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+    app.on_key(KeyEvent::new(KeyCode::Char('5'), KeyModifiers::CONTROL));
+    assert!(matches!(app.mode, Mode::Attached(_)), "none of them is platoon's");
+    assert_eq!(sent(&mut host), b"\x1b[1;2D\x1b[1;2C\x1d".to_vec(), "the bytes a terminal sends");
+    assert_eq!(app.active_notice(), None);
+
+    // Ctrl+] as the back key: kept, with a notice saying what Claude Code does with it; then it leaves.
+    keys_file(&w, &mut app, r#"{ "back": "ctrl+]" }"#);
+    let notice = app.active_notice().map(str::to_string).unwrap_or_default();
+    assert!(notice.contains("Claude Code uses ctrl+]") && notice.contains("opens the link under the cursor"), "{notice}");
+    let (client, mut host) = for_test(20, 70);
+    app.client = Some(client);
+    app.mode = Mode::Attached(4242);
+    ctrl_space(&mut app);
+    app.on_key(KeyEvent::new(KeyCode::Char('5'), KeyModifiers::CONTROL));
+    assert!(matches!(app.mode, Mode::List));
+    assert_eq!(sent(&mut host), vec![0], "only ctrl+space reached the session");
+}
+
+#[test]
 fn the_back_key_stops_the_notes_editor_and_otherwise_every_key_is_the_editors() {
     let (w, mut app) = on_the_project("keys-notes");
     keys_file(&w, &mut app, r#"{ "back": "ctrl+g" }"#);

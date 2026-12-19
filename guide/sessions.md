@@ -370,6 +370,11 @@ which case hold `shift` and drag.
   The highlight, scrolling while you hold the drag past an edge, double and triple clicks, and when it copies are the
   program's own. What it copies, platoon puts on the clipboard the same way as its own copies (below), with the same
   note in the status bar. The program can only put text on your clipboard this way, never read what is on it.
+  Claude Code's other ways to select reach it as well: a click and then a `shift`-click where the selection should end
+  (platoon passes on `shift`, `alt` and `ctrl` held with any click, as a terminal does, but most terminals keep a
+  `shift`-click for their own selection, as the table says, so this only works in one that passes it on), and its keys,
+  `shift`+`←` at an empty prompt to select from the cursor and `ctrl+]` to open the link under it. Resting the pointer
+  on a link works too, where Claude Code asks to hear the pointer move.
 - A word is letters, digits and the characters that live inside paths and URLs (`_ - . / : ~ @ % + = # ? &`), so a path, a
   URL or `--flag=value` is one word. Quotes, brackets, commas, `|`, `$` and box-drawing characters end a word, and a full
   stop, colon or question mark right at its end is left off unless you clicked on it.

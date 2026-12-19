@@ -6,6 +6,14 @@ here.
 
 ## [Unreleased]
 
+### Added
+
+- In Claude Code's full-screen mode (`/tui fullscreen`), a `shift`-click now reaches Claude Code, so you can select by
+  clicking where the selection starts and `shift`-clicking where it ends (Claude Code 2.1.345 and later), in a terminal
+  that passes `shift`-clicks on (most keep them for their own selection). `alt` and `ctrl` held with a click reach it
+  too, and so does the pointer moving over the session when Claude Code asks for that.
+- The back key can be `ctrl+]`, with a notice that Claude Code uses it to open links.
+
 ### Fixed
 
 - The CONTEXT figure of a Claude conversation now always says how close it is to Claude Code compacting it. Since
@@ -18,6 +26,9 @@ here.
   asks before every `mv`, so a task stopped at a permission prompt each time it moved a file. Now platoon lets an `mv`
   through when everything it moves stays inside the task's worktree and the task's own folder; Claude Code still asks
   for anything else, for a path that leads outside, and for files it guards, such as `.git`, `.claude` or `CLAUDE.md`.
+- `ctrl+]` typed in a session reached it as the digit 5, so Claude Code's key for opening the link under its cursor
+  (2.1.348 and later) didn't work in platoon. `ctrl+\` and `ctrl+_` came through as 4 and 7 the same way, in sessions
+  and in the notes editor. All three now send what a terminal sends.
 
 ## [1.6.0] - 2026-11-22
 

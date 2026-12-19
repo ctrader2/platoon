@@ -12,8 +12,8 @@
 //! `esc`, `enter`, `tab`, `backspace`, `delete`, `insert`, `home`, `end`, `pageup`, `pagedown`, `up`, `down`, `left`,
 //! `right`, `f1`..`f12`, or one character). The back key must be told apart from typing in two places: platoon's own
 //! screen (crossterm's key events) and `platoon open` (the raw bytes the terminal sends), so it is a ctrl chord of
-//! `space` or a letter, or an alt chord of `space`, a letter or a digit. Ctrl+H, I, J, M (and Ctrl+[) are refused: a
-//! terminal sends them as Backspace, Tab, Enter and Esc.
+//! `space`, a letter or `]`, or an alt chord of `space`, a letter or a digit. Ctrl+H, I, J, M (and Ctrl+[) are
+//! refused: a terminal sends them as Backspace, Tab, Enter and Esc.
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::Value;
@@ -169,7 +169,9 @@ impl Chord {
         }
         match (self.key, ev.code) {
             (Name::Space, KeyCode::Char(' ')) => true,
-            (Name::Char(want), KeyCode::Char(got)) if self.ctrl => got.to_lowercase().eq(want.to_lowercase()),
+            (Name::Char(want), KeyCode::Char(got)) if self.ctrl => {
+                [got, legacy_ctrl(got)].iter().any(|got| got.to_lowercase().eq(want.to_lowercase()))
+            }
             (Name::Char(want), KeyCode::Char(got)) => got == want,
             (Name::Tab, KeyCode::BackTab) => self.shift,
             (Name::Tab, KeyCode::Tab) => !self.shift,
@@ -196,24 +198,27 @@ impl Chord {
         }
     }
 
-    /// The ASCII byte of the key a ctrl or alt chord is made with (`space` is a space); None for anything else.
+    /// The ASCII byte of the key a ctrl or alt chord is made with (`space` is a space, and `]` with ctrl); None for
+    /// anything else.
     fn base_byte(&self) -> Option<u8> {
         match self.key {
             Name::Space => Some(b' '),
             Name::Char(ch) if ch.is_ascii_lowercase() || ch.is_ascii_digit() => Some(ch as u8),
+            Name::Char(']') if self.ctrl => Some(b']'),
             _ => None,
         }
     }
 
     /// The byte sequences a terminal may send for this chord, for `platoon open`, which reads raw bytes: the classic
-    /// form (Ctrl+Space = NUL, Ctrl+letter = 0x01..0x1a, Alt+x = ESC x) and the two newer ones a program can switch
-    /// the terminal to (kitty's `CSI code;mod u`, xterm's `CSI 27;mod;code ~`). Empty for a key that isn't a
-    /// usable back key (`check_back` refuses those).
+    /// form (Ctrl+Space = NUL, Ctrl+letter = 0x01..0x1a, Ctrl+] = 0x1d, Alt+x = ESC x) and the two newer ones a
+    /// program can switch the terminal to (kitty's `CSI code;mod u`, xterm's `CSI 27;mod;code ~`). Empty for a key
+    /// that isn't a usable back key (`check_back` refuses those).
     pub fn raw_forms(&self) -> Vec<Vec<u8>> {
         let Some(b) = self.base_byte() else { return Vec::new() };
         let (classic, modifier) = match (self.ctrl, self.alt, self.shift) {
             (true, false, false) if b == b' ' => (vec![0], 5),
             (true, false, false) if b.is_ascii_lowercase() => (vec![b - b'a' + 1], 5),
+            (true, false, false) if b == b']' => (vec![0x1d], 5),
             (false, true, false) => (vec![0x1b, b], 3),
             _ => return Vec::new(),
         };
@@ -230,6 +235,20 @@ impl Chord {
 const CLAUDE_CTRL: &str = "abcdefgklnoprstuvwyz";
 /// Alt chords the same: word moves and deletes in the prompt, switching the model and thinking.
 const CLAUDE_ALT: &str = "bdfmpt";
+/// What Claude Code does with ctrl+] (2.1.348 and later), for the notice when it is the back key.
+const CLAUDE_CTRL_BRACKET: &str = "opens the link under the cursor in full-screen mode, or the latest artifact";
+
+/// The key crossterm reports for a ctrl chord as the one it was typed with: a terminal sends Ctrl+\ ] ^ _ as the
+/// bytes 0x1c to 0x1f, which crossterm reads back as Ctrl+4 to Ctrl+7.
+fn legacy_ctrl(ch: char) -> char {
+    match ch {
+        '4' => '\\',
+        '5' => ']',
+        '6' => '^',
+        '7' => '_',
+        other => other,
+    }
+}
 
 /// Whether `c` can be the back key. Ok(Some(warning)) when it can but something else uses it too; Err(why) when it
 /// can't, in words that finish "\"back\" is \"...\", which ...".
@@ -262,11 +281,14 @@ pub fn check_chord(c: &Chord, does: &str) -> Result<Option<String>, String> {
                 Err(format!("is the same as {same} to a terminal"))
             }
             Name::Char('[') => Err("is the same as esc to a terminal".into()),
+            Name::Char(']') => {
+                Ok(Some(format!("Claude Code uses ctrl+] itself (it {CLAUDE_CTRL_BRACKET}): in a session it now {does} instead")))
+            }
             Name::Char(ch) if ch.is_ascii_lowercase() && CLAUDE_CTRL.contains(ch) => {
                 Ok(Some(format!("Claude Code uses ctrl+{ch} itself: in a session it now {does} instead")))
             }
             Name::Space | Name::Char('a'..='z') => Ok(None),
-            _ => Err("can't be told apart from other keys everywhere it is needed (use ctrl with space or a letter)".into()),
+            _ => Err("can't be told apart from other keys everywhere it is needed (use ctrl with space, a letter or ])".into()),
         };
     }
     match c.key {
@@ -523,6 +545,15 @@ mod tests {
         assert!(p("shift+tab").matches(&ev(KeyCode::BackTab, KeyModifiers::SHIFT)));
         assert!(!p("tab").matches(&ev(KeyCode::BackTab, KeyModifiers::SHIFT)));
         assert!(p("esc").matches(&ev(KeyCode::Esc, KeyModifiers::NONE)));
+        // Ctrl+] is the byte 0x1d, which crossterm reads back as Ctrl+5.
+        let bracket = p("ctrl+]");
+        assert!(bracket.matches(&ev(KeyCode::Char('5'), c)));
+        assert!(bracket.matches(&ev(KeyCode::Char(']'), c)));
+        assert!(!bracket.matches(&ev(KeyCode::Char(']'), KeyModifiers::NONE)));
+        assert!(!bracket.matches(&ev(KeyCode::Char('5'), KeyModifiers::NONE)));
+        assert!(!bracket.matches(&ev(KeyCode::Char('4'), c)), "Ctrl+\\ is another key");
+        assert!(!p("ctrl+b").matches(&ev(KeyCode::Char('5'), c)));
+        assert!(p("ctrl+5").matches(&ev(KeyCode::Char('5'), c)), "a quit key written as ctrl+5 still is");
     }
 
     #[test]
@@ -550,13 +581,23 @@ mod tests {
             assert!(e.contains(why), "{bad}: {e}");
         }
         // Accepted, but Claude Code uses them itself: said.
-        for warned in ["ctrl+c", "ctrl+d", "ctrl+r", "ctrl+o", "ctrl+t", "ctrl+l", "ctrl+z", "alt+b"] {
+        for warned in ["ctrl+c", "ctrl+d", "ctrl+r", "ctrl+o", "ctrl+t", "ctrl+l", "ctrl+z", "alt+b", "ctrl+]"] {
             assert!(check_back(&p(warned)).unwrap().is_some_and(|w| w.contains("Claude Code")), "{warned}");
+        }
+        assert_eq!(
+            check_back(&p("ctrl+]")),
+            Ok(Some(
+                "Claude Code uses ctrl+] itself (it opens the link under the cursor in full-screen mode, or the latest artifact): in a session it now goes back instead"
+                    .into()
+            ))
+        );
+        for bad in ["alt+]", "ctrl+\\"] {
+            assert!(check_back(&p(bad)).unwrap_err().contains("told apart"), "{bad}");
         }
         assert_eq!(check_back(&p("ctrl+space")), Ok(None));
         assert_eq!(check_back(&p("alt+x")), Ok(None));
         // Everything accepted has its raw forms (the bytes `platoon open` looks for).
-        for ok in ["ctrl+space", "ctrl+q", "alt+x", "alt+1", "alt+space"] {
+        for ok in ["ctrl+space", "ctrl+q", "alt+x", "alt+1", "alt+space", "ctrl+]"] {
             assert!(!p(ok).raw_forms().is_empty(), "{ok}");
         }
     }
@@ -573,6 +614,22 @@ mod tests {
         assert!(p("alt+b").raw_forms().contains(&b"\x1b[98;3u".to_vec()));
         assert_eq!(p("alt+1").raw_forms()[0], b"\x1b1".to_vec());
         assert!(p("q").raw_forms().is_empty());
+        let bracket = p("ctrl+]").raw_forms();
+        assert_eq!(bracket[0], vec![0x1d]);
+        assert!(bracket.contains(&b"\x1b[93;5u".to_vec()), "kitty's form");
+        assert!(bracket.contains(&b"\x1b[27;5;93~".to_vec()), "xterm's form");
+        assert!(p("alt+]").raw_forms().is_empty(), "not a back key");
+    }
+
+    #[test]
+    fn platoon_open_passes_shift_left_and_ctrl_bracket_on_unless_one_is_the_back_key() {
+        // Claude Code's keyboard selection (Shift+Left at an empty prompt) and its link key (Ctrl+]) are not the
+        // default back key, nor any other back key but ctrl+] itself.
+        let typed = b"\x1b[1;2D\x1d\x1b[1;2C";
+        for back in ["ctrl+space", "ctrl+b", "alt+d", "alt+1"] {
+            assert_eq!(find_back(typed, &p(back).raw_forms()), None, "{back}");
+        }
+        assert_eq!(find_back(typed, &p("ctrl+]").raw_forms()), Some((6, 1)));
     }
 
     #[test]

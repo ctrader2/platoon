@@ -616,6 +616,78 @@ fn the_plain_encoding_says_drag_with_32_more_and_release_with_button_3() {
     assert_eq!(r.reported().as_bytes(), [report(0, 7, 1), report(32, 4, 2), report(3, 4, 2)].concat());
 }
 
+impl Rig {
+    /// A mouse event at a cell of the session's screen with modifier keys held.
+    fn mouse_held(&mut self, kind: MouseEventKind, row: u16, col: u16, held: KeyModifiers) {
+        let (x, y) = Self::cell(row, col);
+        self.app.on_mouse(MouseEvent { kind, column: x, row: y, modifiers: held });
+    }
+}
+
+#[test]
+fn a_shift_click_reaches_a_session_that_asked_for_the_mouse_with_shift_in_its_reports() {
+    // Claude Code's full screen mode selects from a click to a Shift-click: the second press and its release say
+    // shift (4 more), as a terminal that passes Shift-clicks on says it.
+    let mut r = rig(&format!("{TEXT}{BUTTONS_SGR}"));
+    r.click(0, 6);
+    r.mouse_held(MouseEventKind::Down(MouseButton::Left), 1, 3, KeyModifiers::SHIFT);
+    r.mouse_held(MouseEventKind::Up(MouseButton::Left), 1, 3, KeyModifiers::SHIFT);
+    assert_eq!(r.reported(), "\x1b[<0;7;1M\x1b[<0;7;1m\x1b[<4;4;2M\x1b[<4;4;2m");
+    assert!(r.app.selection.is_none() && r.system().is_empty() && r.nothing_highlighted(), "the selection is the session's");
+    // Held through a drag, and with alt and ctrl, which are the same kind of bit.
+    r.mouse_held(MouseEventKind::Down(MouseButton::Left), 0, 0, KeyModifiers::SHIFT);
+    r.mouse_held(MouseEventKind::Drag(MouseButton::Left), 0, 2, KeyModifiers::SHIFT);
+    r.mouse_held(MouseEventKind::Up(MouseButton::Left), 0, 2, KeyModifiers::SHIFT);
+    r.mouse_held(MouseEventKind::Down(MouseButton::Left), 0, 0, KeyModifiers::ALT | KeyModifiers::CONTROL);
+    r.mouse_held(MouseEventKind::Up(MouseButton::Left), 0, 0, KeyModifiers::ALT | KeyModifiers::CONTROL);
+    assert_eq!(r.reported(), "\x1b[<4;1;1M\x1b[<36;3;1M\x1b[<4;3;1m\x1b[<24;1;1M\x1b[<24;1;1m");
+    // The wheel too (Ctrl+wheel), as a terminal sends it.
+    r.mouse_held(MouseEventKind::ScrollUp, 2, 2, KeyModifiers::CONTROL);
+    assert_eq!(r.reported(), "\x1b[<80;3;3M");
+}
+
+#[test]
+fn a_shift_click_in_the_plain_encoding_says_shift_on_the_press_and_the_release() {
+    let mut r = rig(&format!("{TEXT}\x1b[?1000h"));
+    r.mouse_held(MouseEventKind::Down(MouseButton::Left), 1, 3, KeyModifiers::SHIFT);
+    r.mouse_held(MouseEventKind::Up(MouseButton::Left), 1, 3, KeyModifiers::SHIFT);
+    let report = |button: u8, col: u8, row: u8| [0x1b, b'[', b'M', 32 + button, 32 + col, 32 + row];
+    assert_eq!(r.reported().as_bytes(), [report(4, 4, 2), report(3 + 4, 4, 2)].concat());
+}
+
+#[test]
+fn where_the_session_has_not_asked_for_the_mouse_a_shift_drag_is_platoons_selection_as_before() {
+    let mut r = rig(TEXT);
+    r.mouse_held(MouseEventKind::Down(MouseButton::Left), 0, 6, KeyModifiers::SHIFT);
+    r.mouse_held(MouseEventKind::Drag(MouseButton::Left), 0, 10, KeyModifiers::SHIFT);
+    r.mouse_held(MouseEventKind::Up(MouseButton::Left), 0, 10, KeyModifiers::SHIFT);
+    assert_eq!(r.system(), ["brave"]);
+    assert_eq!(r.reported(), "", "the session is told nothing");
+}
+
+#[test]
+fn a_session_that_asked_for_every_motion_hears_the_pointer_move_over_its_screen_and_no_other_does() {
+    // Claude Code shows a link's address when the pointer rests on it: a move with no button is button 35.
+    let mut r = rig(&format!("{TEXT}\x1b[?1003h\x1b[?1006h"));
+    r.mouse(MouseEventKind::Moved, 4, 0);
+    r.mouse(MouseEventKind::Moved, 5, 2);
+    r.mouse(MouseEventKind::Moved, 30, 23); // the status bar is platoon's, outside the session's window
+    assert_eq!(r.reported(), "\x1b[<35;5;1M\x1b[<35;6;3M");
+    // A move after a release the terminal lost: the release first, then the move.
+    r.press(0, 6);
+    r.drag(1, 2);
+    r.mouse(MouseEventKind::Moved, 9, 1);
+    assert_eq!(r.reported(), "\x1b[<0;7;1M\x1b[<32;3;2M\x1b[<0;3;2m\x1b[<35;10;2M");
+    assert!(r.app.selection.is_none() && r.system().is_empty());
+    // A session that only asked for drags (Claude Code before its hover features) hears no plain moves.
+    let mut r = rig(&format!("{TEXT}{BUTTONS_SGR}"));
+    r.mouse(MouseEventKind::Moved, 4, 0);
+    assert_eq!(r.reported(), "");
+    let mut r = rig(TEXT);
+    r.mouse(MouseEventKind::Moved, 4, 0);
+    assert_eq!(r.reported(), "");
+}
+
 #[test]
 fn a_paused_session_that_asked_for_the_mouse_is_told_nothing() {
     let mut w = World::new("select-paused-mouse");

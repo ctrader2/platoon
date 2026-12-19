@@ -276,11 +276,12 @@ platoon never writes this file; there is no entry for it on the settings screen.
 A key is written in lower case: `ctrl+`, `alt+` or `shift+`, then the key (`space`, `esc`, `enter`, `tab`, `f1` to `f12`,
 `up`, `pageup`, ... or one character). The hints at the bottom of each screen show the keys in use. The rules:
 
-- **`back`** must be `ctrl` with `space` or a letter, or `alt` with `space`, a letter or a digit. Anything else would be
-  typed into Claude or the editor, or can't be told apart by the terminal: `ctrl+h`, `ctrl+i`, `ctrl+j`, `ctrl+m` and
-  `ctrl+[` are what a terminal sends for backspace, tab, enter and esc. Ctrl and alt together, and shift with either, are
-  refused too. A key Claude Code uses itself (`ctrl+c`, `ctrl+r`, `ctrl+o`, `alt+b`, ...) is accepted with a notice: in a
-  session it then goes back instead of doing what Claude does with it.
+- **`back`** must be `ctrl` with `space`, a letter or `]`, or `alt` with `space`, a letter or a digit. Anything else
+  would be typed into Claude or the editor, or can't be told apart by the terminal: `ctrl+h`, `ctrl+i`, `ctrl+j`,
+  `ctrl+m` and `ctrl+[` are what a terminal sends for backspace, tab, enter and esc. Ctrl and alt together, and shift
+  with either, are refused too. A key Claude Code uses itself (`ctrl+c`, `ctrl+r`, `ctrl+o`, `ctrl+]`, `alt+b`, ...) is accepted with a
+  notice: in a session it then goes back instead of doing what Claude does with it (`ctrl+]` opens the link under the
+  cursor in Claude Code's full-screen mode).
 - **`quit`** may be any key other than the back key; it only matters on the top-level lists.
 - A missing file means the defaults. An entry that breaks the rules is left out with one notice at the bottom of the
   screen, saying which entry and which key is used instead; a file that isn't JSON means the defaults, also said once.
