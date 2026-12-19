@@ -93,6 +93,10 @@ Claude Code is started with:
 - Hooks for that session only (`--settings`), never written to your own settings: `platoon hook task-plan`,
   `task-question`, `task-notify`, `task-tool`, `task-prompt` and `task-stop`. They set the task's state from what the
   session does. Your own Claude Code settings and hooks still apply to it too.
+- One more hook there, `platoon hook task-before`, run before each shell command: in accept edits mode it lets a `mv`
+  run without asking when everything it moves stays inside the task's worktree (or its folder) and the task's own
+  folder (see [Moving files and reading git](tasks-and-squads.md#moving-files-and-reading-git)). For any other command
+  it says nothing, and Claude Code decides as it would have.
 - `ask` rules in the same `--settings`: Claude Code asks you before `git push` (also written `git -C <dir> push`,
   `git -c ... push`, `git --git-dir ... push` or `git --work-tree ... push`, and inside `cd x && ...`), `gh pr create`, `gh pr merge`,
   `gh release`, `gh api` calls with `-X`, `--method`, `-f`, `-F`, `--field`, `--raw-field` or `--input`, `glab`,

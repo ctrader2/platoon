@@ -52,6 +52,7 @@ mod light_theme_tests;
 mod mcp;
 mod mdview;
 mod model;
+mod moves;
 mod names;
 mod notes;
 #[cfg(test)]

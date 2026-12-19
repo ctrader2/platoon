@@ -127,8 +127,8 @@ task's own session and never in Codex. Where only an old name of the skill, `/to
 2. writes the task's own folder: `squad.md` (platoon's rules for the task, then the squad's steps) and a copy of every
    squad in `squads/`, so a step can say "follow the Review squad";
 3. starts `claude` in the worktree, in a platoon host, with the squad's model, in plan mode when the squad plans first
-   (otherwise it edits files without asking), `squad.md` added to its system prompt, and the task's text as its first
-   message, and takes you into it. On one of Codex's models it starts `codex` instead (see
+   (otherwise it edits and [moves](#moving-files-and-reading-git) files without asking), `squad.md` added to its
+   system prompt, and the task's text as its first message, and takes you into it. On one of Codex's models it starts `codex` instead (see
    [Tasks on Codex](#tasks-on-codex)).
 
 ### How the task follows its session
@@ -245,6 +245,28 @@ session, not with `--add-dir`: since Claude Code 2.1.326, `--add-dir` asks you t
 yet, and every task has a new one. So starting a task asks no question about that folder. Nor about the worktree, when
 you already trust its repository: Claude Code counts a repository's trust for its worktrees too. (Claude Code asks once
 about a repository you have never started it in.)
+
+### Moving files and reading git
+
+Since Claude Code 2.1.340, accept edits mode asks before every `mv`. In a task's session, platoon's hook answers for it:
+an `mv` runs without asking when every file it moves, and the place it moves them to, is inside the task's worktree (or
+its folder, for one that isn't in git) or the task's own folder. Claude Code still asks you when:
+
+- the command does something else too (`cd somewhere && mv ...`, `mv ... && git push`);
+- a path leads outside those folders (`../other`, your main checkout, a link that points out of the worktree);
+- platoon can't tell for sure where a path leads (`$NAME`, `*.txt`, `~/notes`);
+- the file is one Claude Code guards: any name that starts with a dot (`.git`, `.claude`, `.github`, `.env`), and files
+  such as `CLAUDE.md`, `AGENTS.md` and the settings of CI and git hooks;
+- the session is in plan mode, or you switched it to another mode.
+
+Every other command is Claude Code's to ask about, as before. On older Claude Code, which never asked about `mv`,
+nothing changes.
+
+Claude Code 2.1.349 and later asks before `git status`, `git diff` and `git log` in a repository you haven't trusted.
+A task's worktree is trusted along with its repository, so these don't ask there. They do ask each time when your
+project's folder is inside a bigger repository whose top folder you never trusted: start `claude` once in that top
+folder and say yes, and they stop asking. platoon doesn't answer these for you, because in a repository you haven't
+trusted, its settings could make git run programs.
 
 ### After the work
 

@@ -95,8 +95,9 @@ Press `?` anywhere in platoon to see every key. `ctrl+space` goes back; `q` quit
 - **Your plan's tokens: nothing until you say yes.** Smart names, search by description and notes that update
   themselves use your Claude plan (or your ChatGPT plan through Codex, for an OpenAI model), so they are off until you
   turn them on, with a daily limit.
-- **A task's session edits files without asking** (Claude Code's "accept edits" mode, after plan mode for a squad that
-  plans first; Codex's `workspace-write` sandbox, with the network on), inside the task's copy of the folder. It still
+- **A task's session edits and moves files without asking** (Claude Code's "accept edits" mode, after plan mode for a
+  squad that plans first, and a hook of platoon's for moving files; Codex's `workspace-write` sandbox, with the network
+  on), inside the task's copy of the folder. It still
   waits for you before a push, a pull request or a release. When the session stops, a fresh check that can only read
   goes over the work against the task before it is Done (it uses your plan, whatever the switches say).
 - **No telemetry, and one network request**: once a day at most, platoon asks GitHub whether a newer platoon is out

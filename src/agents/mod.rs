@@ -499,6 +499,9 @@ pub struct HookInput {
     pub session: String,
     pub cwd: String,
     pub event: HookEvent,
+    /// The session changes files without asking (Claude Code's accept edits mode, as the hook's input says it is in
+    /// now); false when it doesn't say, and always for Codex.
+    pub edits_accepted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -555,6 +558,9 @@ pub enum HookReply {
     SendBack(String),
     /// The tool it is about to use is refused, and the agent is told why.
     Deny(String),
+    /// The tool it is about to use runs without the agent's permission prompt, for this reason (Claude Code only:
+    /// Codex is given nothing).
+    Allow(String),
 }
 
 /// What a hook's process says back: its standard output and error ("" for nothing) and its exit code.

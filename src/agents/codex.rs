@@ -219,7 +219,7 @@ pub fn hook_input(kind: HookKind, input: &str) -> Option<HookInput> {
             scheduled: false,
         }),
     };
-    Some(HookInput { session, cwd, event })
+    Some(HookInput { session, cwd, event, edits_accepted: false })
 }
 
 /// What a tool's input says for platoon: the question asked, or the command (a shell line; an argument vector is
@@ -261,6 +261,8 @@ pub fn hook_answer(reply: &HookReply) -> HookAnswer {
         HookReply::PromptContext(text) => context("UserPromptSubmit", text),
         HookReply::SendBack(reason) | HookReply::Refuse(reason) => json!({"decision": "block", "reason": reason}).to_string(),
         HookReply::Deny(why) => super::deny_json(why),
+        // Never asked for: platoon lets Claude Code tasks through only (`moves.rs`).
+        HookReply::Allow(_) => String::new(),
     };
     HookAnswer { stdout, stderr: String::new(), code: 0 }
 }

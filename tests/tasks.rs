@@ -602,3 +602,71 @@ fn a_tasks_session_marks_its_steps_with_platoon_task_step_and_its_status_line_sh
         assert_eq!(saved["five_hour"]["pct"], 12, "{id}");
     }
 }
+
+#[test]
+fn a_claude_tasks_hook_lets_moves_inside_its_worktree_through_and_answers_nothing_else() {
+    let lab = Lab::new("tasks-moves");
+    // A task at work in its own worktree of the shop, as platoon makes it, with its own folder in platoon's config.
+    let work = lab.base.join("shop-worktrees/task-1");
+    git(&lab.shop, &["worktree", "add", "-q", "-b", "task/1", &work.to_string_lossy()]);
+    fs::write(work.join("old.txt"), "x\n").unwrap();
+    let task_dir = lab.config.join("projects/pweb/tasks/01-work");
+    fs::create_dir_all(&task_dir).unwrap();
+    let v = json!({"next": 2, "tasks": [{"number": 1, "title": "Rename", "file": "01-rename.md", "state": "working",
+        "folder": lab.shop, "squad": "feature", "session": "s-7", "started": 1, "created": 1, "updated": 1,
+        "worktree": {"path": work, "branch": "task/1", "base": null}}]});
+    fs::write(lab.config.join("projects/pweb/tasks.json"), v.to_string()).unwrap();
+    let before = fs::read_to_string(lab.config.join("projects/pweb/tasks.json")).unwrap();
+    // Claude Code's `PreToolUse` input for a shell command, as it sends it.
+    let input = |command: &str, mode: &str| {
+        json!({"session_id": "s-7", "transcript_path": lab.claude.join("projects/-shop/s-7.jsonl"), "cwd": work,
+            "permission_mode": mode, "hook_event_name": "PreToolUse", "tool_name": "Bash",
+            "tool_input": {"command": command, "description": "Rename the file"}, "tool_use_id": "toolu_01"})
+    };
+    let run = |input: Value, task: Option<&str>| {
+        let mut c = Command::new(BIN);
+        c.args(["hook", "task-before"])
+            .envs(lab.env())
+            .envs(common::NO_REAL_CODEX)
+            .env_remove("PLATOON_TASK")
+            .env_remove("PLATOON_PROJECT")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(t) = task {
+            c.env("PLATOON_TASK", t);
+        }
+        let mut child = c.spawn().unwrap();
+        child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let said = run(input("mv old.txt new.txt", "acceptEdits"), Some("1:pweb"));
+    let v: Value = serde_json::from_str(&said).unwrap_or_else(|_| panic!("an answer: {said:?}"));
+    assert_eq!(v["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+    assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "allow", "{said}");
+    let into_task = format!("mv old.txt {}", task_dir.join("old.txt").display());
+    assert!(run(input(&into_task, "acceptEdits"), Some("1:pweb")).contains("\"allow\""), "the task's own folder");
+    // Out of the worktree, into the main checkout, mixed with a push, or anything but `mv`: no answer, so Claude Code
+    // asks as it would have.
+    let shop = lab.shop.join("old.txt");
+    for cmd in [
+        format!("mv old.txt {}", shop.display()),
+        "mv old.txt ../../x".into(),
+        "mv \"$HOME/x\" new.txt".into(),
+        "mv old.txt new.txt && git push".into(),
+        "cd /tmp && mv old.txt new.txt".into(),
+        "mv old.txt .git".into(),
+        "git status".into(),
+        "git diff --output=/tmp/x".into(),
+        "cargo test".into(),
+    ] {
+        assert_eq!(run(input(&cmd, "acceptEdits"), Some("1:pweb")), "", "{cmd}");
+    }
+    // In plan mode, and outside a task (no task in the session's environment), never.
+    assert_eq!(run(input("mv old.txt new.txt", "plan"), Some("1:pweb")), "");
+    assert_eq!(run(input("mv old.txt new.txt", "acceptEdits"), None), "", "a session that is no task's");
+    assert_eq!(fs::read_to_string(lab.config.join("projects/pweb/tasks.json")).unwrap(), before, "the task is left as it was");
+    assert!(work.join("old.txt").exists(), "the hook itself moves nothing");
+}

@@ -14,6 +14,10 @@ here.
   platoon's figure never turned the warning color. platoon now learns where a conversation compacts from Claude Code's
   status line and measures against that between reports too. A conversation the status line hasn't reported for is
   still measured against the whole window: platoon doesn't guess where Claude Code compacts it.
+- A task on Claude Code moves files in its worktree without asking again. Since Claude Code 2.1.340, accept edits mode
+  asks before every `mv`, so a task stopped at a permission prompt each time it moved a file. Now platoon lets an `mv`
+  through when everything it moves stays inside the task's worktree and the task's own folder; Claude Code still asks
+  for anything else, for a path that leads outside, and for files it guards, such as `.git`, `.claude` or `CLAUDE.md`.
 
 ## [1.6.0] - 2026-11-22
 

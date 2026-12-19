@@ -216,7 +216,9 @@ pub fn hook_input(kind: HookKind, input: &str) -> Option<HookInput> {
             scheduled: crons_scheduled(v.get("session_crons")),
         }),
     };
-    Some(HookInput { session, cwd, event })
+    // `permission_mode`, in every hook's input: "acceptEdits" in accept edits mode (Claude Code 2.1.334 to 2.1.353).
+    let edits_accepted = text("permission_mode") == Some("acceptEdits");
+    Some(HookInput { session, cwd, event, edits_accepted })
 }
 
 /// What a tool's input says for platoon: the plan it presents, the question it asks, the command it runs.
@@ -231,8 +233,9 @@ fn tool_said(tool: Tool, input: &Value) -> String {
 }
 
 /// What a hook says back (see `Agent::hook_answer`): context as `hookSpecificOutput.additionalContext`, a stop sent
-/// back as `{"decision": "block", "reason": ...}`, a refused prompt as its reason on stderr with exit code 2, and a
-/// refused tool as `permissionDecision: deny` with its reason.
+/// back as `{"decision": "block", "reason": ...}`, a refused prompt as its reason on stderr with exit code 2, a
+/// refused tool as `permissionDecision: deny` with its reason, and a tool let through as `permissionDecision: allow`
+/// (see `MOVES_HOOK` for what that does and doesn't override).
 pub fn hook_answer(reply: &HookReply) -> HookAnswer {
     let context = |event: &str, text: &str| json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}).to_string();
     let out = |stdout: String| HookAnswer { stdout, stderr: String::new(), code: 0 };
@@ -242,6 +245,10 @@ pub fn hook_answer(reply: &HookReply) -> HookAnswer {
         HookReply::SendBack(reason) => out(json!({"decision": "block", "reason": reason}).to_string()),
         HookReply::Refuse(why) => HookAnswer { stdout: String::new(), stderr: why.clone(), code: 2 },
         HookReply::Deny(why) => out(super::deny_json(why)),
+        HookReply::Allow(why) => out(
+            json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow", "permissionDecisionReason": why}})
+                .to_string(),
+        ),
     }
 }
 
@@ -390,7 +397,8 @@ fn cut(s: &str, n: usize) -> String {
 // - `--model`, the squad's model, and `--permission-mode plan` for a squad that plans first, else `acceptEdits`;
 // - `--settings`, the task's hooks for this session only (the user's own settings stay as they are), with
 //   `permissions.ask` rules so pushing, opening or merging pull requests and publishing wait at Claude Code's own
-//   permission prompt (`ASK`), and its file tools kept to its folders (`CONFINED`);
+//   permission prompt (`ASK`), its file tools kept to its folders (`CONFINED`), and moving files inside them let
+//   through in accept edits mode (`MOVES_HOOK`);
 // - `--append-system-prompt-file <task folder>/squad.md`: platoon's fixed rules and the squad's steps;
 // - the task folder as a working folder of the session's (`permissions.additionalDirectories` in `--settings`, see
 //   `settings_json`), so it can read those files and write there (the only folder besides its worktree it may);
@@ -456,10 +464,97 @@ const CONFINED: &str = "blockWritesOutsideWorkingDirectories";
 /// platoon's config is a new folder for every task, so every task's session would stop at that question. A folder in
 /// `additionalDirectories` of `--settings` is a working folder all the same (Write, Edit and `CONFINED` count it) and
 /// asks nothing (only a repository's own `.claude/settings*.json` are held back until the folder is trusted). Unlike
-/// `--add-dir`, no `CLAUDE.md`, skills or commands are read from it: the task folder has none. The worktree itself asks
-/// nothing new: its trust is its repository's (Claude Code keys a folder's trust by its repository's main folder, so a
-/// trusted repository's worktrees are trusted).
+/// `--add-dir`, no `CLAUDE.md` or commands are read from it; since 2.1.349 skills and agents are, from such a folder
+/// that is trusted ("Fixed skills and agents not loading from trusted folders listed in
+/// `permissions.additionalDirectories`"), and the task folder is neither trusted nor holds any. The worktree itself
+/// asks nothing new: its trust is its repository's (Claude Code keys a folder's trust by its repository's main folder,
+/// so a trusted repository's worktrees are trusted). That is also why 2.1.349's question before `git status`, `diff`
+/// and `log` stays away from a task's worktree (`MOVES_HOOK` says when it comes).
 const TASK_FOLDER_KEY: &str = "additionalDirectories";
+
+/// The hook that lets a task's session move files inside its folders without asking: `PreToolUse` on `Bash`, platoon's
+/// `task-before` (`taskrun::hook`, `moves.rs`). Claude Code 2.1.340 "Changed accept edits mode to ask before every
+/// `mv`; headless, background and scheduled runs in that mode now need an allow rule such as `Bash(mv *)`", so a task,
+/// which README and the guide say changes files in its worktree without asking, stopped at a prompt for every file it
+/// moved. An allow rule `Bash(mv *)` would let it move files anywhere (`CONFINED` keeps Write and Edit to the session's
+/// folders, not shell commands); the hook answers `permissionDecision: "allow"` only for a line of nothing but `mv`s
+/// whose every path lies inside the session's folders and is no file Claude Code guards (`guarded_path`), and only
+/// while the session is in accept edits mode (`HookInput::edits_accepted`): anything else gets no answer, so Claude
+/// Code decides as it would have (its JavaScript ships compiled, so this is read from its strings and changelog, not
+/// its code). Its allow skips the prompt and no more: 2.1.353 says "a hook's allow does not settle this call; the
+/// normal permission check decides" where a deny rule, an ask rule (`ASK`: a line it would hold back is never let
+/// through anyway) or a safety check objects. 2.1.334 let such a `mv` through by itself: the answer changes nothing
+/// there.
+///
+/// Not let through, on purpose: 2.1.349's "Changed Claude's `git status`, `diff` and `log` to ask first, except in auto
+/// mode, where you trust only a folder inside the repository". Its question comes when the repository git would use is
+/// not one the session trusts ("The git repository this project is in isn't trusted.", "Git would use a repository
+/// that Claude Code cannot match to this project or to one you trusted.", "a repository's settings can make git run
+/// programs"), and never in a task's worktree of a trusted repository (`TASK_FOLDER_KEY`). It does come for a project
+/// whose folder is inside a bigger repository whose top folder was never trusted: letting it through there would let a
+/// repository's settings run programs unasked, so the guide tells the user to trust the top folder instead.
+pub const MOVES_HOOK: &str = "task-before";
+
+/// Is `rel` (a path inside one of a task's folders, from that folder) a file or folder Claude Code guards, which a
+/// task's `mv` is never let through for (`MOVES_HOOK`)? Any name starting with `.` (`.git`, `.claude`, `.github`,
+/// `.envrc`, `.npmrc`, ...), and the names of Claude Code 2.1.353's list of files that change what runs or what Claude
+/// is told (its pattern of guarded paths: CI and hook configs, `CLAUDE.md`, `AGENTS.md`, build tool settings), case
+/// ignored. Moving one waits at Claude Code's own prompt.
+pub fn guarded_path(rel: &Path) -> bool {
+    const NAMES: &[&str] = &[
+        "codeowners",
+        "jenkinsfile",
+        "action.yml",
+        "action.yaml",
+        "cloudbuild.yml",
+        "cloudbuild.yaml",
+        "appspec.yml",
+        "appspec.yaml",
+        "appspec.json",
+        "appveyor.yml",
+        "codemagic.yaml",
+        "netlify.toml",
+        "vercel.json",
+        "buddy.yml",
+        "bitbucket-pipelines.yml",
+        "claude.md",
+        "claude.local.md",
+        "agents.md",
+        "gemini.md",
+        "pyrightconfig.json",
+        "prek.toml",
+        "bunfig.toml",
+        "gradle.properties",
+        "review.md",
+        "security.md",
+        "claude-security.md",
+    ];
+    // Names by their start: `buildspec*.yml`, `lefthook*.yml`, `mise*.toml`, `renovate*`, `husky.config.*`, ...
+    const STARTS: &[&str] = &[
+        "buildspec",
+        "lefthook",
+        "mise",
+        "renovate",
+        "husky.config.",
+        "lint-staged.config.",
+        "commitlint.config.",
+        "azure-pipelines",
+        "gradlew",
+        "mvnw",
+    ];
+    // Folders whose files all count: `mise/`, `gradle/wrapper/`, `tools/bazel*`.
+    let names: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect();
+    names.iter().enumerate().any(|(i, n)| {
+        n.starts_with('.')
+            || NAMES.contains(&n.as_str())
+            || STARTS.iter().any(|s| n.starts_with(s))
+            || n.ends_with("gitlab-ci.yml")
+            || n.ends_with("gitlab-ci.yaml")
+            || n.contains(".bazelrc")
+            || n == "gradle" && names.get(i + 1).is_some_and(|w| w == "wrapper")
+            || n == "tools" && names.get(i + 1).is_some_and(|b| b.starts_with("bazel"))
+    })
+}
 
 /// How much longer than the check of the work may take the `Stop` hook is given before Claude Code gives up on it, in
 /// seconds.
@@ -478,8 +573,9 @@ pub fn shell_word(s: &str) -> String {
 /// `statusLine.refreshInterval`, at least 1): the step, the helpers and the check's timer stay current.
 pub const STATUS_EVERY: u64 = 2;
 
-/// The `--settings` JSON of a task's session: its hooks, calling the platoon `exe`, the `ask` rules, and its file tools
-/// kept to its folders (`CONFINED`), the task's own folder `task_dir` one of them (`TASK_FOLDER_KEY`); platoon's own
+/// The `--settings` JSON of a task's session: its hooks, calling the platoon `exe` (moving files inside its folders let
+/// through, `MOVES_HOOK`), the `ask` rules, and its file tools kept to its folders (`CONFINED`), the task's own folder
+/// `task_dir` one of them (`TASK_FOLDER_KEY`); platoon's own
 /// status line (the task's line: `platoon statusline`), run again every `STATUS_EVERY` seconds, in place of the user's
 /// in this session only; and `exe task step` allowed without a permission prompt (the rules have the session run it
 /// at each step, written as here). The `Stop` hook waits as long as the check of the work may take, and a little more,
@@ -507,6 +603,7 @@ pub fn settings_json(exe: &str, checker: &str, task_dir: &Path) -> String {
             "PreToolUse": [
                 {"matcher": "ExitPlanMode", "hooks": [cmd("task-plan")]},
                 {"matcher": "AskUserQuestion", "hooks": [cmd("task-question")]},
+                {"matcher": "Bash", "hooks": [cmd(MOVES_HOOK)]},
             ],
             "Notification": [{"hooks": [cmd("task-notify")]}],
             "PostToolUse": [{"matcher": "*", "hooks": [cmd("task-tool")]}],
@@ -1720,6 +1817,35 @@ mod tests {
         assert_eq!((refused.stdout.as_str(), refused.stderr.as_str(), refused.code), ("", "Exit this copy", 2));
     }
 
+    #[test]
+    fn a_tasks_move_is_never_let_through_for_a_file_claude_code_guards() {
+        for guarded in [
+            ".git",
+            ".git/config",
+            "src/.claude/settings.local.json",
+            ".github/workflows/ci.yml",
+            ".envrc",
+            "web/.npmrc",
+            "CLAUDE.md",
+            "docs/claude.local.md",
+            "AGENTS.md",
+            "lefthook.yml",
+            "ci/.gitlab-ci.yml",
+            "build.gitlab-ci.yml",
+            "bunfig.toml",
+            "gradle/wrapper/gradle-wrapper.properties",
+            "tools/bazel",
+            "x.bazelrc",
+            "Jenkinsfile",
+            "mise.toml",
+        ] {
+            assert!(guarded_path(Path::new(guarded)), "{guarded}");
+        }
+        for plain in ["src/main.rs", "README.md", "docs/guide.md", "gradle/build.gradle", "tools/run.sh", "claude.rs", "agents/mod.rs"] {
+            assert!(!guarded_path(Path::new(plain)), "{plain}");
+        }
+    }
+
     /// A Claude Code task's `--settings`, byte for byte as platoon 1.0 wrote it (taken from a running task's arguments):
     /// Codex's tasks share its `ASK` table and change nothing of it.
     const SETTINGS_BEFORE: &str = r##"{"permissions":{"ask":["Bash(git push:*)","Bash(git -C * push)","Bash(git -C * push *)","Bash(git -c * push)","Bash(git -c * push *)","Bash(git --git-dir* push)","Bash(git --git-dir* push *)","Bash(git --work-tree* push)","Bash(git --work-tree* push *)","Bash(gh pr create:*)","Bash(gh pr merge:*)","Bash(gh release:*)","Bash(gh api -X *)","Bash(gh api --method *)","Bash(gh api -f *)","Bash(gh api -F *)","Bash(gh api --field *)","Bash(gh api --raw-field *)","Bash(gh api --input *)","Bash(gh api * -X *)","Bash(gh api * --method *)","Bash(gh api * -f *)","Bash(gh api * -F *)","Bash(gh api * --field *)","Bash(gh api * --raw-field *)","Bash(gh api * --input *)","Bash(glab:*)","Bash(cargo publish:*)","Bash(npm publish:*)"]},"hooks":{"PreToolUse":[{"matcher":"ExitPlanMode","hooks":[{"type":"command","command":"/opt/platoon/bin/platoon hook task-plan"}]},{"matcher":"AskUserQuestion","hooks":[{"type":"command","command":"/opt/platoon/bin/platoon hook task-question"}]}],"Notification":[{"hooks":[{"type":"command","command":"/opt/platoon/bin/platoon hook task-notify"}]}],"PostToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"/opt/platoon/bin/platoon hook task-tool"}]}],"UserPromptSubmit":[{"hooks":[{"type":"command","command":"/opt/platoon/bin/platoon hook task-prompt"}]}],"Stop":[{"hooks":[{"type":"command","command":"/opt/platoon/bin/platoon hook task-stop","timeout":660}]}]}}"##;
@@ -1740,6 +1866,12 @@ mod tests {
         // While the stop's check runs, Claude Code says who checks.
         let stop = &now["hooks"]["Stop"][0]["hooks"][0];
         assert_eq!(stop["statusMessage"], "Fable is checking the work against \"Done when\"…");
+        // Before each shell command, platoon's hook may let a move inside its folders through (Claude Code 2.1.340 asks
+        // before every `mv` in accept edits mode), after the two hooks it had there.
+        assert_eq!(
+            now["hooks"]["PreToolUse"][2],
+            json!({"matcher": "Bash", "hooks": [{"type": "command", "command": "/opt/platoon/bin/platoon hook task-before"}]})
+        );
         // Everything else is byte for byte what it was.
         if let Some(o) = now.as_object_mut() {
             o.remove("statusLine");
@@ -1751,6 +1883,9 @@ mod tests {
         }
         if let Some(h) = now.pointer_mut("/hooks/Stop/0/hooks/0").and_then(Value::as_object_mut) {
             h.remove("statusMessage");
+        }
+        if let Some(before) = now.pointer_mut("/hooks/PreToolUse").and_then(Value::as_array_mut) {
+            before.truncate(2);
         }
         assert_eq!(now.to_string(), SETTINGS_BEFORE);
         // A path with a space: the rule is written as the command is, quoted.

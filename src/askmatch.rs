@@ -51,6 +51,20 @@ pub fn runs_of(line: &str, exe: &str) -> (Vec<Vec<String>>, bool) {
     (runs, others)
 }
 
+/// The simple commands of the shell line `line`, each as the words its program is given (quotes taken off, nothing
+/// left out: no wrapper, `VAR=value` or keyword is skipped), when the line is one platoon can read for sure; None when it
+/// has anything whose words only the shell knows or that writes elsewhere: an expansion or substitution (`$`,
+/// backticks), a glob or brace (`*`, `?`, `[`, `{`), a `~`, a redirection (`<`, `>`) or a subshell (`(`). Those
+/// characters count even inside quotes, where they would be harmless: such a line is read as unreadable.
+pub fn plain_commands(line: &str) -> Option<Vec<Vec<String>>> {
+    if line.chars().any(|c| matches!(c, '$' | '`' | '*' | '?' | '[' | ']' | '{' | '}' | '~' | '<' | '>' | '(' | ')')) {
+        return None;
+    }
+    let mut lexed = Lexer::new(line, 0, Program::Path);
+    lexed.run();
+    lexed.nested.is_empty().then_some(lexed.commands)
+}
+
 /// Is the program `word` names the file `exe`?
 fn same_program(word: &str, exe: &str) -> bool {
     if word == exe {

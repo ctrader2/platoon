@@ -20,7 +20,8 @@
 //!   (Codex): Needs you, with the question.
 //! - `task-before`, `PreToolUse` on shell commands, file edits and the question tool (Codex): a command that pushes or
 //!   publishes (`askmatch.rs`, Claude Code's `ask` rules) is refused until the user says yes in the session, and file
-//!   edits are refused while a plan waits for the user.
+//!   edits are refused while a plan waits for the user. On Claude Code, `PreToolUse` on `Bash`: a line that only moves
+//!   files inside the task's folders runs without asking in accept edits mode (`let_moves_through`, `moves.rs`).
 //! - `task-notify`, `Notification` (Claude Code) or `PermissionRequest` (Codex): a permission prompt makes a Working
 //!   task Needs you.
 //! - `task-tool`, `PostToolUse` on every tool: the answer came (the plan approved, the question answered, the
@@ -53,7 +54,7 @@ use std::{
 
 // ---- what the session is started with -----------------------------------------------------------------------------
 
-/// The hooks, by the name `platoon hook <name>` takes (the last two are Codex's only).
+/// The hooks, by the name `platoon hook <name>` takes (`task-start` is Codex's only; `task-before` both agents').
 pub const HOOKS: [&str; 8] =
     ["task-plan", "task-question", "task-notify", "task-tool", "task-prompt", "task-stop", "task-start", "task-before"];
 
@@ -292,6 +293,9 @@ Change no files: write the plan as your reply and stop. Once the user answers, g
 pub fn hook(name: &str, agent: Agent, input: &str, at: &Places) -> Said {
     let config = at.config.as_path();
     let input = agent.hook_input(kind(name)?, input)?;
+    if agent == Agent::Claude && name == crate::agents::claude::MOVES_HOOK {
+        return let_moves_through(&input, at);
+    }
     let (project, number) = match agent {
         Agent::Claude => tickets::find_session(config, &input.session)?,
         Agent::Codex => tickets::parse_tag(at.task.as_deref()?)?,
@@ -387,6 +391,30 @@ pub fn hook(name: &str, agent: Agent, input: &str, at: &Places) -> Said {
         HookEvent::BeforeTool { tool: Tool::Shell | Tool::Edit | Tool::Other, .. } | HookEvent::SessionStart { .. } => {}
     }
     None
+}
+
+/// Why Claude Code didn't ask before a move platoon let through (shown with the command in its transcript).
+const MOVED: &str = "platoon: this task moves files inside its own folders";
+
+/// Claude Code's `PreToolUse` on `Bash` in a task's session (`agents::claude::MOVES_HOOK`): a line that only moves files
+/// inside the session's folders (its worktree, or its folder outside git, and the task's own folder) runs without the
+/// prompt accept edits mode has had before every `mv` since Claude Code 2.1.340 (`moves.rs`); anything else, and any
+/// session not in accept edits mode, gets no answer. Only for the task the session's environment names
+/// (`agents::TASK_ENV`), and only when this is that task's session: a session that is no task's is never let through.
+fn let_moves_through(input: &HookInput, at: &Places) -> Said {
+    let HookEvent::BeforeTool { tool: Tool::Shell, said } = &input.event else { return None };
+    // Cheap checks first: this runs before every shell command of the task.
+    if !input.edits_accepted || !said.contains("mv") || crate::askmatch::waits(said).is_some() {
+        return None;
+    }
+    let (project, number) = tickets::parse_tag(at.task.as_deref()?)?;
+    let t = Tickets::open(&at.config, &project).get(number)?.clone();
+    if matches!(t.state, State::NotStarted | State::Cancelled) || t.session_id() != Some(input.session.as_str()) {
+        return None;
+    }
+    let folders = [PathBuf::from(t.work_folder()?), tickets::task_dir(&at.config, &project, number)];
+    crate::moves::inside_only(said, Path::new(&input.cwd), &folders)
+        .then(|| Agent::Claude.hook_answer(&HookReply::Allow(MOVED.into())).stdout)
 }
 
 /// The task's own file with when the user last wrote to its session (ms since the epoch).
@@ -948,7 +976,9 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"","struc
         for h in &HOOKS[..6] {
             assert!(s.to_string().contains(&format!("hook {h} ")) || s.to_string().contains(&format!("hook {h}\"")), "{h}");
         }
-        assert!(!s.to_string().contains("task-start") && !s.to_string().contains("task-before"), "Codex's only");
+        assert!(!s.to_string().contains("task-start"), "Codex's only");
+        assert_eq!(hooks["PreToolUse"][2]["matcher"], "Bash");
+        assert_eq!(hooks["PreToolUse"][2]["hooks"][0]["command"], "/opt/platoon/bin/platoon hook task-before", "moves let through");
         // Not plan first: acceptEdits. Continued: --resume, no name, no first message.
         let mut again = l.clone();
         again.plan = false;
@@ -1003,6 +1033,57 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"","struc
         assert!(!plain.contains("branch") && !plain.contains("plan mode"), "{plain}");
         assert!(plain.contains(TESTS_RULE), "{plain}");
         assert!(!plain.contains("platoon runs"), "platoon runs no tests: {plain}");
+    }
+
+    #[test]
+    fn a_claude_tasks_moves_inside_its_folders_run_without_asking_and_nothing_else_is_answered() {
+        let (d, p, n) = world("moves");
+        let work = d.join("work");
+        fs::write(work.join("a.txt"), "x").unwrap();
+        let task_dir = tickets::task_dir(&d, &p, n);
+        fs::create_dir_all(&task_dir).unwrap();
+        let mut at = places(&d);
+        at.task = Some(tickets::task_tag(&p, n));
+        let ask = |at: &Places, cmd: &str, extra: Value| {
+            let mut v = json!({"tool_name": "Bash", "tool_input": {"command": cmd, "description": "Move it"}, "cwd": work, "tool_use_id": "toolu_1"});
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            super::hook("task-before", Agent::Claude, &input("PreToolUse", v), at)
+        };
+        let allowed = |said: Said| {
+            let v: Value = serde_json::from_str(&said.expect("an answer")).unwrap();
+            assert_eq!(v["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+            assert_eq!(v["hookSpecificOutput"]["permissionDecisionReason"], MOVED);
+            v["hookSpecificOutput"]["permissionDecision"] == "allow"
+        };
+        assert!(allowed(ask(&at, "mv a.txt b.txt", json!({}))));
+        assert!(allowed(ask(&at, &format!("mv b.txt {}", task_dir.join("b.txt").display()), json!({}))), "the task's own folder");
+        // Anything else gets no answer at all (Claude Code decides as it would have), never a refusal.
+        for cmd in ["mv a.txt ../outside.txt", "mv $X b.txt", "mv a.txt c.txt && git push", "cd /tmp && mv a.txt b.txt", "git status", "ls"]
+        {
+            assert_eq!(ask(&at, cmd, json!({})), None, "{cmd}");
+        }
+        // Only in accept edits mode: not in plan mode, nor in the mode that asks before every edit.
+        for mode in ["plan", "default", "bypassPermissions"] {
+            assert_eq!(ask(&at, "mv a.txt b.txt", json!({"permission_mode": mode})), None, "{mode}");
+        }
+        let no_mode = json!({"session_id": "s-1", "hook_event_name": "PreToolUse", "cwd": work, "tool_name": "Bash", "tool_input": {"command": "mv a.txt b.txt"}});
+        assert_eq!(super::hook("task-before", Agent::Claude, &no_mode.to_string(), &at), None, "a mode not said");
+        // Only in the task's own session, the one its environment names.
+        assert_eq!(ask(&at, "mv a.txt b.txt", json!({"session_id": "s-2"})), None, "another session");
+        assert_eq!(ask(&places(&d), "mv a.txt b.txt", json!({})), None, "no task named: a session that is no task's");
+        let mut other = places(&d);
+        other.task = Some(tickets::task_tag(&p, n + 1));
+        assert_eq!(ask(&other, "mv a.txt b.txt", json!({})), None, "a task that isn't there");
+        assert_eq!(state(&d, &p, n), State::Working, "the task is left as it was");
+        Tickets::open(&d, &p)
+            .update(n, |t| {
+                t.state = State::Cancelled;
+                true
+            })
+            .unwrap();
+        assert_eq!(ask(&at, "mv a.txt b.txt", json!({})), None, "a cancelled task");
     }
 
     #[test]
